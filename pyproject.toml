@@ -1,6 +1,6 @@
 [project]
 name = "spinachlang"
-version = "0.4.1"
+version = "0.5.0"
 description = "A quantum programming language and compiler."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -26,6 +26,11 @@ dependencies = [
 # Install with: uv pip install "spinachlang[pyquil]"   (Python <=3.12 only)
 pyquil = [
   "pytket-pyquil==0.40.0",
+]
+# Fast Rust parser (spinach-parser). Optional: the pure-Python Lark parser
+# is used as a fallback when this is not installed.
+rust = [
+  "spinach-parser>=0.2.0",
 ]
 # Editor / LSP integration — not needed for library or CLI use
 lsp = [

@@ -1,8 +1,9 @@
 """Abstract syntax tree builder"""
 
-from typing import Union, List
 from pytket import Qubit, Bit
 from lark import Transformer, v_args
+
+from .errors import SpinachError
 
 from .spinach_types import (
     GatePipeByName,
@@ -22,35 +23,6 @@ class AstBuilder(Transformer):
 
     def __init__(self):
         super().__init__()
-        self.instructions: dict[str, InstructionDeclaration] = {}
-
-    def _resolve_pipeline_parts(
-        self, parts: List[Union[GateCall, GatePipeByName]], seen=None
-    ):
-        """Helpers for resolving instruction name references inside pipelines"""
-
-        if seen is None:
-            seen = set()
-        resolved: List[Union[GateCall, GatePipeByName]] = []
-        for part in parts:
-            if isinstance(part, str):
-                if part in seen:
-                    raise ValueError(f"Cyclic instruction reference detected: {part}")
-                instr_decl = self.instructions.get(part)
-                if instr_decl is None:
-                    # Unknown name, keep as-is (or raise)
-                    resolved.append(part)
-                else:
-                    seen.add(part)
-                    # Recursively resolve the referenced pipeline's parts
-                    inner_parts = self._resolve_pipeline_parts(
-                        instr_decl.pipeline.parts, seen=seen
-                    )
-                    resolved.extend(inner_parts)
-                    seen.remove(part)
-            else:
-                resolved.append(part)
-        return resolved
 
     # pylint: disable=invalid-name
     def NUMBER(self, items):
@@ -78,12 +50,12 @@ class AstBuilder(Transformer):
         The number must be a non-negative integer (not a float angle).
         """
         if not isinstance(number, int):
-            raise ValueError(
+            raise SpinachError(
                 f"Qubit index in 'q N' syntax must be a non-negative integer, got {number!r}. "
                 "Use bare numbers for gate angles, e.g. RZ(0.5)."
             )
         if number < 0:
-            raise ValueError(
+            raise SpinachError(
                 f"Qubit index in 'q N' syntax must be non-negative, got {number!r}."
             )
         return number
@@ -97,12 +69,12 @@ class AstBuilder(Transformer):
         floats and negative integers early, before constructing PyTKET types.
         """
         if not isinstance(index, int):
-            raise ValueError(
+            raise SpinachError(
                 f"{kind} index in {context} must be a non-negative integer, "
                 f"got {index!r}."
             )
         if index < 0:
-            raise ValueError(
+            raise SpinachError(
                 f"{kind} index in {context} must be non-negative, got {index!r}."
             )
         return index
@@ -169,11 +141,10 @@ class AstBuilder(Transformer):
         return ListDeclaration(name=name, items=lst)
 
     @v_args(inline=True)
+    @v_args(inline=True)
     def instruction_declaration(self, name, gate_pip):
         """handle instruction declaration"""
-        instr = InstructionDeclaration(name=name, pipeline=gate_pip)
-        self.instructions[name] = instr
-        return instr
+        return InstructionDeclaration(name=name, pipeline=gate_pip)
 
     def gate_call(self, items):
         """handle gate calls"""
@@ -192,11 +163,7 @@ class AstBuilder(Transformer):
 
     def gate_pip(self, items):
         """handle gate pipeline"""
-        parts: List[Union[GateCall, GatePipeByName]] = []
-        for item in items:
-            parts.append(item)
-        resolved_parts = self._resolve_pipeline_parts(parts)
-        return GatePipeline(parts=resolved_parts)
+        return GatePipeline(parts=list(items))
 
     @v_args(inline=True)
     def gate_pipe_by_name(self, name, rev=None):

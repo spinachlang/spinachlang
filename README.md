@@ -31,10 +31,11 @@ uv pip install spinachlang
 spinachlang --help
 ```
 
-To also install optional quantum backend extensions (Cirq, Quil, Qiskit, etc.):
+Cirq, Qiskit, Braket and QIR outputs are included by default. The optional extras are:
 
 ```bash
-uv pip install "spinachlang[backends]"
+uv pip install "spinachlang[pyquil]"   # Quil output (Python <=3.12 only)
+uv pip install "spinachlang[rust]"     # fast Rust parser (falls back to Lark if absent)
 ```
 
 ### NixOS
@@ -150,7 +151,7 @@ All angles are expressed in **half-turns** (multiples of π).
 | `TT` | `Tdg` | — | T† |
 | `SX` | `SX` | — | √X |
 | `SXDG` | `SXdg` | — | √X† |
-| `V` | `V` | — | V gate (≡ √X in TKET) |
+| `V` | `V` | — | √X up to a global phase (`SX` is the exact √X) |
 | `VDG` | `Vdg` | — | V† |
 | `RX(a)` | `Rx` | 1 angle | Rotation around X |
 | `RY(a)` | `Ry` | 1 angle | Rotation around Y |

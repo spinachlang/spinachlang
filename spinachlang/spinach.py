@@ -1,8 +1,7 @@
 """The spinach language"""
 
-from .parser import Parser
+from .parser import parse_statements
 from .backend import Backend
-from .ast_builder import AstBuilder
 
 
 class Spinach:
@@ -11,8 +10,7 @@ class Spinach:
     @staticmethod
     def create_circuit(code: str):
         """generate a tket circuit from spinach code"""
-        built = AstBuilder().transform(Parser.get_tree(code))
-        return Backend.compile_to_circuit(built)
+        return Backend.compile_to_circuit(parse_statements(code))
 
     # ── String output (CLI / file) ─────────────────────────────────────────
 
@@ -65,7 +63,7 @@ class Spinach:
         The returned object is a native cirq.Circuit, ready for simulation
         with cirq.Simulator() or cirq.DensityMatrixSimulator().
 
-        Requires pytket-cirq: pip install spinachlang
+        Included by default with pip install spinachlang (pytket-cirq is a core dependency)
 
         Example::
 
@@ -92,7 +90,7 @@ class Spinach:
         The returned object is a native Amazon Braket Circuit, ready to
         submit to any AWS Braket device or LocalSimulator.
 
-        Requires pytket-braket: pip install spinachlang
+        Included by default with pip install spinachlang (pytket-braket is a core dependency)
 
         Example::
 
@@ -119,7 +117,7 @@ class Spinach:
         The returned object is a native PyQuil Program, ready to run on a
         Rigetti QVM or QPU via the PyQuil QC interface.
 
-        Requires pytket-pyquil: pip install spinachlang
+        Requires pytket-pyquil: pip install "spinachlang[pyquil]" (Python <=3.12 only)
 
         Example::
 
@@ -146,7 +144,7 @@ class Spinach:
         The returned object is a native Qiskit QuantumCircuit, ready for
         simulation with Qiskit Aer or execution on IBM Quantum hardware.
 
-        Requires pytket-qiskit: pip install spinachlang
+        Included by default with pip install spinachlang (pytket-qiskit is a core dependency)
 
         Example::
 

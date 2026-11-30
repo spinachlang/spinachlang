@@ -35,7 +35,7 @@ class ListDeclaration(BaseModel):
     """Association of a list to a name"""
 
     name: str
-    items: List[str]
+    items: List[Union[str, int]]
 
 
 class GatePipeByName(BaseModel):

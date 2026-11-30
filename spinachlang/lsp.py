@@ -10,19 +10,25 @@ Transport    : stdio (default) or TCP
 from __future__ import annotations
 
 import logging
+from importlib.metadata import PackageNotFoundError, version as _pkg_version
 from typing import Optional
 
 from lark import UnexpectedCharacters, UnexpectedEOF, UnexpectedToken
 from lsprotocol import types
 from pygls.lsp.server import LanguageServer
 
+from .errors import SpinachError
 from .parser import Parser
+from .spinach import Spinach
 
 # ---------------------------------------------------------------------------
 # Server identity
 # ---------------------------------------------------------------------------
 SERVER_NAME = "spinachlang-lsp"
-SERVER_VERSION = "0.2.3"
+try:
+    SERVER_VERSION = _pkg_version("spinachlang")
+except PackageNotFoundError:
+    SERVER_VERSION = "0.5.0"
 
 logger = logging.getLogger(SERVER_NAME)
 
@@ -33,29 +39,69 @@ logger = logging.getLogger(SERVER_NAME)
 _GATES: dict[str, tuple[str, str]] = {
     "H":       ("H qubit",          "**Hadamard** — creates superposition: |0⟩ → |+⟩, |1⟩ → |−⟩"),
     "X":       ("X qubit",          "**Pauli-X** (NOT) — bit-flip: |0⟩ ↔ |1⟩"),
+    "N":       ("N qubit",          "**Pauli-X** alias for X"),
     "Y":       ("Y qubit",          "**Pauli-Y** — combined bit and phase flip"),
     "Z":       ("Z qubit",          "**Pauli-Z** — phase flip: |1⟩ → −|1⟩"),
     "S":       ("S qubit",          "**S gate** — phase rotation by π/2 around Z"),
+    "ST":      ("ST qubit",         "**S† gate** — adjoint of S, rotation by −π/2"),
     "T":       ("T qubit",          "**T gate** — phase rotation by π/4 around Z"),
-    "SDG":     ("SDG qubit",        "**S† gate** — adjoint S, phase rotation by −π/2"),
-    "TDG":     ("TDG qubit",        "**T† gate** — adjoint T, phase rotation by −π/4"),
+    "TT":      ("TT qubit",         "**T† gate** — adjoint of T, rotation by −π/4"),
     "SX":      ("SX qubit",         "**√X gate** — square root of X"),
     "SXDG":    ("SXDG qubit",       "**√X† gate** — adjoint of √X"),
-    "CX":      ("CX control target","**CNOT** — flips target when control is |1⟩"),
-    "CY":      ("CY control target","**Controlled-Y** — applies Y when control is |1⟩"),
-    "CZ":      ("CZ control target","**Controlled-Z** — phase flip when both qubits are |1⟩"),
-    "CH":      ("CH control target","**Controlled-H** — applies Hadamard when control is |1⟩"),
-    "SWAP":    ("SWAP q0 q1",       "**SWAP** — exchanges the quantum states of two qubits"),
-    "ISWAP":   ("ISWAP q0 q1",      "**iSWAP** — swaps two qubits with a phase"),
-    "CCX":     ("CCX c0 c1 target", "**Toffoli** (CCNOT) — flips target when both controls are |1⟩"),
-    "CCZ":     ("CCZ c0 c1 target", "**Controlled-Controlled-Z** — applies Z when both controls are |1⟩"),
-    "CSWAP":   ("CSWAP c q0 q1",    "**Fredkin** (Controlled-SWAP) — swaps two qubits if control is |1⟩"),
-    "RX":      ("RX(θ) qubit",      "**RX(θ)** — rotation around X-axis by angle θ (radians)"),
-    "RY":      ("RY(θ) qubit",      "**RY(θ)** — rotation around Y-axis by angle θ (radians)"),
-    "RZ":      ("RZ(θ) qubit",      "**RZ(θ)** — rotation around Z-axis by angle θ (radians)"),
-    "MEASURE": ("MEASURE qubit",    "**Measure** — collapses qubit to a classical bit"),
-    "RESET":   ("RESET qubit",      "**Reset** — resets qubit to the |0⟩ state"),
-    "BARRIER": ("BARRIER ...",      "**Barrier** — prevents optimisation across this point in the circuit"),
+    "V":       ("V qubit",          "**V gate** — √X up to a global phase (SX is exact √X)"),
+    "VDG":     ("VDG qubit",        "**V† gate** — adjoint of V"),
+    "RX":      ("RX(θ) qubit",      "**RX(θ)** — rotation around X by θ half-turns (θπ radians)"),
+    "RY":      ("RY(θ) qubit",      "**RY(θ)** — rotation around Y by θ half-turns"),
+    "RZ":      ("RZ(θ) qubit",      "**RZ(θ)** — rotation around Z by θ half-turns"),
+    "U1":      ("U1(λ) qubit",      "**U1(λ)** — IBM diagonal gate, λ in half-turns"),
+    "U2":      ("U2(φ,λ) qubit",    "**U2(φ,λ)** — IBM 2-angle gate, half-turns"),
+    "U3":      ("U3(θ,φ,λ) qubit",  "**U3(θ,φ,λ)** — full SU(2), half-turns"),
+    "TK1":     ("TK1(α,β,γ) qubit","**TK1(α,β,γ)** — TKET Euler decomposition, half-turns"),
+    "PX":      ("PX(e,p) qubit",    "**PhasedX(e,p)** — X rotation around a phase-shifted axis"),
+    "PHASEDX": ("PHASEDX(e,p) qubit","**PhasedX(e,p)** — alias for PX"),
+    "R":       ("RESET qubit",      "**Reset** — resets the qubit to |0⟩"),
+    "RESET":   ("RESET qubit",      "**Reset** — alias for R"),
+    "CX":      ("CX(ctrl) target",  "**CNOT** — flips target when control is |1⟩"),
+    "CNOT":    ("CNOT(ctrl) target","**CNOT** — alias for CX"),
+    "FCX":     ("FCX(target) ctrl","**FCX** — CNOT with control and target swapped"),
+    "FCNOT":   ("FCNOT(target) ctrl","**FCNOT** — alias for FCX"),
+    "CY":      ("CY(ctrl) target",  "**Controlled-Y** — applies Y when control is |1⟩"),
+    "FCY":     ("FCY(target) ctrl", "**FCY** — CY with control and target swapped"),
+    "CZ":      ("CZ(ctrl) target",  "**Controlled-Z** — phase flip when both qubits are |1⟩"),
+    "FCZ":     ("FCZ(target) ctrl", "**FCZ** — CZ with control and target swapped"),
+    "CH":      ("CH(ctrl) target",  "**Controlled-H** — applies H when control is |1⟩"),
+    "FCH":     ("FCH(target) ctrl", "**FCH** — CH with control and target swapped"),
+    "CU1":     ("CU1(a,ctrl) target","**CU1(a,ctrl)** — controlled-U1, a in half-turns"),
+    "CRX":     ("CRX(a,ctrl) target","**CRX(a,ctrl)** — controlled-Rx, a in half-turns"),
+    "CRY":     ("CRY(a,ctrl) target","**CRY(a,ctrl)** — controlled-Ry, a in half-turns"),
+    "CRZ":     ("CRZ(a,ctrl) target","**CRZ(a,ctrl)** — controlled-Rz, a in half-turns"),
+    "SWAP":    ("SWAP(other) target","**SWAP** — exchanges the states of two qubits"),
+    "ECR":     ("ECR(ctrl) target", "**ECR** — echoed cross-resonance (self-adjoint)"),
+    "ISWAP":   ("ISWAP(a,other) target","**ISWAP(a,other)** — parameterised iSWAP, a in half-turns"),
+    "ISWAPMAX":("ISWAPMAX(other) target","**ISWAPMax** — maximal iSWAP (≡ ISWAP(1))"),
+    "ZZMAX":   ("ZZMAX(other) target","**ZZMax** — maximum ZZ interaction (≡ ZZPhase(1))"),
+    "ZZPH":    ("ZZPH(a,other) target","**ZZPhase(a,other)** — ZZ interaction, a in half-turns"),
+    "XXPH":    ("XXPH(a,other) target","**XXPhase(a,other)** — XX interaction, a in half-turns"),
+    "YYPH":    ("YYPH(a,other) target","**YYPhase(a,other)** — YY interaction, a in half-turns"),
+    "FSIM":    ("FSIM(θ,φ,other) target","**FSim(θ,φ,other)** — fermionic simulation, half-turns"),
+    "TK2":     ("TK2(a,b,c,other) target","**TK2(a,b,c,other)** — TKET canonical 2-qubit gate"),
+    "PHISWAP": ("PHISWAP(p,t,other) target","**PhasedISWAP(p,t,other)** — phased iSWAP"),
+    "CCX":     ("CCX(c1,c2) target","**Toffoli** — flips target when both controls are |1⟩"),
+    "TOFFOLI": ("TOFFOLI(c1,c2) target","**Toffoli** — alias for CCX"),
+    "CSWAP":   ("CSWAP(ctrl,other) target","**Fredkin** — swaps target↔other when ctrl is |1⟩"),
+    "FREDKIN": ("FREDKIN(ctrl,other) target","**Fredkin** — alias for CSWAP"),
+    "XXP3":    ("XXP3(a,q1,q2) target","**XXPhase3(a,q1,q2)** — simultaneous XX on all pairs"),
+    "M":       ("M [bit] target",   "**Measure** — collapses the qubit into a classical bit"),
+    "MEASURE": ("MEASURE [bit] target","**Measure** — alias for M"),
+    "BARRIER": ("BARRIER ...",      "**Barrier** — prevents reordering across this point"),
+    "PHASE":   ("PHASE(a) target",  "**Global phase** — adds e^{i·a·π} to the circuit scalar"),
+    "CIRCBOX": ("CIRCBOX(name) [targets]","**CircBox** — embeds a named pipeline as a sub-circuit"),
+    "NOT":     ("NOT [src] bit",    "**Classical NOT** — bit = NOT src (in-place if no src)"),
+    "SET":     ("SET(0|1) bit",     "**Classical SET** — bit = 0 or 1"),
+    "AND":     ("AND(b0,b1) bit",   "**Classical AND** — bit = b0 AND b1"),
+    "OR":      ("OR(b0,b1) bit",    "**Classical OR** — bit = b0 OR b1"),
+    "XOR":     ("XOR(b0,b1) bit",   "**Classical XOR** — bit = b0 XOR b1"),
+    "COPY":    ("COPY(src) bit",    "**Classical COPY** — bit = src"),
 }
 
 # Sorted gate names for stable completion lists
@@ -75,7 +121,7 @@ server = LanguageServer(
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-def _diagnostics_for(source: str) -> list[types.Diagnostic]:
+def _diagnostics_for(source: str) -> list[types.Diagnostic]:  # pylint: disable=too-many-return-statements
     """Parse *source* with the Spinach frontend and return LSP diagnostics.
 
     Parameters
@@ -91,7 +137,6 @@ def _diagnostics_for(source: str) -> list[types.Diagnostic]:
     """
     try:
         Parser.get_tree(source)
-        return []
     except UnexpectedCharacters as exc:
         line = max(0, exc.line - 1)
         col = max(0, exc.column - 1)
@@ -135,6 +180,14 @@ def _diagnostics_for(source: str) -> list[types.Diagnostic]:
     except Exception:  # pylint: disable=broad-except
         logger.exception("Unexpected internal error during parsing")
         return [_make_diagnostic("Internal parser error; see server logs for details.", 0, 0, 0)]
+
+    try:
+        Spinach.create_circuit(source)
+    except SpinachError as exc:
+        return [_make_diagnostic(str(exc), 0, 0, 0)]
+    except Exception:  # pylint: disable=broad-except
+        return []
+    return []
 
 
 def _make_diagnostic(

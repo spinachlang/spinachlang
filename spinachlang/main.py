@@ -3,6 +3,10 @@
 import sys
 import argparse
 import pathlib
+from lark.exceptions import UnexpectedInput
+from lark.exceptions import VisitError
+
+from .errors import SpinachError
 from .exit_code import ExitCode
 from .spinach import Spinach
 
@@ -22,11 +26,7 @@ def read_code(path: str) -> str:
 def infer_output_path(
     input_path: str, language: str, provided: str | None
 ) -> pathlib.Path:
-    """Name the output file.
-
-    The output is placed in the current working directory unless an
-    explicit path is provided via -o.
-    """
+    """Name the output file: cwd, unless an explicit path is given via -o."""
     if provided and provided != "-":
         return pathlib.Path(provided)
     in_path = pathlib.Path(input_path)
@@ -45,12 +45,12 @@ def infer_output_path(
 def main() -> None:
     """CLI entry point"""
     parser = argparse.ArgumentParser(
-        prog="spinach-compile",
+        prog="spinachlang",
         description="Compile .sph Spinach source into target quantum backend.",
     )
     parser.add_argument(
         "source",
-        help="Input .sph file, or '-' to read from stdin (then output must be stdout).",
+        help="Input .sph file, or '-' to read from stdin (output then goes to stdout).",
     )
     parser.add_argument(
         "-l",
@@ -79,14 +79,21 @@ def main() -> None:
         sys.stderr.write(f"[System Error] Failed to read file: {e}\n")
         sys.exit(ExitCode.READ_ERROR)
 
-    compiled = Spinach.compile(code=code, language=args.language)
-
     try:
-        out_path = infer_output_path(args.source, args.language, args.output)
+        compiled = Spinach.compile(code=code, language=args.language)
+    except UnexpectedInput as e:
+        sys.stderr.write(f"[Syntax Error] {str(e).splitlines()[0]}\n")
+        sys.exit(ExitCode.INVALID_INPUT)
+    except (SpinachError, VisitError, ValueError, KeyError) as e:
+        sys.stderr.write(f"[Compile Error] {e}\n")
+        sys.exit(ExitCode.INVALID_INPUT)
 
-        if args.output == "-" or (args.output is None and str(out_path) == "-"):
+    to_stdout = args.output == "-" or (args.output is None and args.source == "-")
+    try:
+        if to_stdout:
             sys.stdout.write(compiled)
         else:
+            out_path = infer_output_path(args.source, args.language, args.output)
             out_path.write_text(compiled, encoding="utf-8")
             sys.stderr.write(f"Compiled to: {out_path.resolve()}\n")
     except OSError as e:

@@ -75,13 +75,13 @@ from lsprotocol import types  # noqa: E402
 # ---------------------------------------------------------------------------
 
 VALID_SOURCE = """\
-q0 : q0
-q1 : q1
+q0 : q 0
+q1 : q 1
 bell : H | CX(q1)
 q0 -> bell
 """
 
-INVALID_SOURCE_BAD_CHAR = "q0 : q0\n@@@ garbage"
+INVALID_SOURCE_BAD_CHAR = "q0 : q 0\n@@@ garbage"
 INVALID_SOURCE_EOF = "q0 : q"   # incomplete qubit declaration
 
 
@@ -118,10 +118,10 @@ class TestDiagnosticsFor:
         diags = _diagnostics_for(INVALID_SOURCE_EOF)
         assert len(diags) >= 1
 
-    def test_empty_source_returns_error(self):
-        """Empty source must produce a diagnostic (grammar requires ≥1 statement)."""
-        diags = _diagnostics_for("")
-        assert len(diags) >= 1
+    def test_empty_source_returns_no_diagnostics(self):
+        """Empty / comment-only source is a valid empty program."""
+        assert _diagnostics_for("") == []
+        assert _diagnostics_for("# just a comment\n") == []
 
     def test_message_is_non_empty(self):
         """Every diagnostic must carry a human-readable message."""

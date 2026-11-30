@@ -101,7 +101,6 @@ class TestCompiler(unittest.TestCase):
         for cmd in commands:
             self.assertEqual(cmd.qubits, [Qubit(3)])
 
-    @unittest.expectedFailure
     def test_named_list_as_action_target(self):
         """test this code:
         dracula : [1, 3]

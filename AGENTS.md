@@ -6,9 +6,9 @@ SpinachLang is a quantum programming language compiler with a strict 5-stage pip
 
 ```
 .sph source
-  → Parser (Lark LALR, grammar.lark)          [spinachlang/parser.py]
-  → Lark Tree
-  → AstBuilder (Lark Transformer)              [spinachlang/ast_builder.py]
+  → parse_statements()                         [spinachlang/parser.py]
+      Rust parser (spinach_parser, if installed) → JSON → json_ast.build()
+      otherwise Lark LALR (grammar.lark) → AstBuilder (Lark Transformer)
   → list[Pydantic AST nodes]                  [spinachlang/spinach_types.py]
   → Backend.compile_to_circuit()               [spinachlang/backend.py]
   → pytket.Circuit
@@ -79,7 +79,7 @@ Always use `Backend.DEFAULT_QUBIT_REGISTER = "q"` and `DEFAULT_BIT_REGISTER = "c
 # Install for development
 uv venv && source .venv/bin/activate
 uv pip install .                        # core
-uv pip install ".[backends]"            # optional: Cirq, Quil, Qiskit…
+uv pip install ".[pyquil,rust]"        # optional: Quil output, Rust parser
 
 # Run the compiler
 spinachlang -l qasm path/to/file.sph
@@ -104,20 +104,23 @@ twine check dist/*
 
 ## Key Patterns & Conventions
 
-### Lark grammar cache
-`_build_parser()` in `parser.py` is decorated with `@lru_cache(maxsize=1)` — the grammar file is read and compiled once per process. Do not call `Lark(...)` anywhere else.
+### Parser selection
+`parse_statements()` in `parser.py` prefers the Rust parser (`spinach_parser.parse`, JSON output built into AST nodes by `json_ast.build`) and falls back to Lark. The Lark parser (`Parser.get_tree`, `_build_parser` with `@lru_cache(maxsize=1)`) is kept for syntax-error positions in the LSP. Do not call `Lark(...)` anywhere else.
 
 ### Pydantic models with PyTKET types
 All AST node models in `spinach_types.py` use `class Config: arbitrary_types_allowed = True` because `Qubit` and `Bit` are C++ extension types Pydantic cannot introspect normally.
 
-### Functional reduce over AST
-`Backend.compile_to_circuit()` uses `functools.reduce` + `match/case` to fold AST nodes into a `(Circuit, index)` pair. `index` is a flat `dict[str, Qubit | Bit | GatePipeline | list]` built up as declarations are processed — it serves as the symbol table.
+### Two-pass AST processing
+`Backend.compile_to_circuit()` first registers all declarations into `index` (a flat `dict[str, Qubit | Bit | GatePipeline | list]` — the symbol table; duplicates are rejected and declared qubits/bits are added to the circuit immediately), then executes actions in source order with `match/case`.
+
+### Reverse (`<-`) is the adjoint
+A named pipeline used with `<-` runs as its unitary inverse: parts in reverse order, each gate replaced by its adjoint (`Backend.__adjoint_gate_call` — self-adjoint gates, name swaps like S↔ST, negated angles, TK1/U2/U3 permutations). Non-unitary ops (M, RESET, SET, AND, …) raise `SpinachError` in a reversed pipeline. Cyclic instruction references are detected via a `seen` set and raise `SpinachError`.
 
 ### Optional backend imports
 `compile_to_cirq_python` and `compile_to_quil` import `pytket.extensions.*` inside the function body and raise `ImportError` with an install hint if missing. Follow this pattern for any new optional backend.
 
-### ExitCode enum
-CLI errors always call `sys.exit(ExitCode.<CODE>)` (defined in `exit_code.py`). Never use bare integer exit codes.
+### Errors and exit codes
+User-facing compile errors raise `SpinachError` (a `ValueError` subclass, `spinachlang/errors.py`); `main.py` catches it (plus Lark `UnexpectedInput`/`VisitError`) and exits with `ExitCode.INVALID_INPUT`. CLI errors always call `sys.exit(ExitCode.<CODE>)` (defined in `exit_code.py`). Never use bare integer exit codes.
 
 ---
 
@@ -141,7 +144,9 @@ Tests in `test_compiler.py` build AST nodes directly — useful for isolating ba
 
 | Path | Purpose |
 |------|---------|
-| `spinachlang/grammar.lark` | Authoritative Spinach grammar (LALR) |
+| `spinachlang/grammar.lark` | Lark grammar (fallback parser / LSP positions) |
+| `spinachlang/json_ast.py` | JSON (from the Rust parser) → AST nodes |
+| `spinachlang/errors.py` | `SpinachError` — user-facing compile errors |
 | `spinachlang/spinach_types.py` | All AST node Pydantic models |
 | `spinachlang/backend.py` | Gate dispatch tables + circuit builder |
 | `spinachlang/spinach.py` | Thin façade wiring parser → AST → backend |
