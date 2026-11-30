@@ -52,10 +52,15 @@ class ModuleNamespace:
         return list(self.exports)
 
 
+_STDLIB_DIR = Path(__file__).resolve().parent / "stdlib"
+
+
 def search_roots(base_dir) -> list:
-    """Directories searched for modules, in order: file dir, cwd, SPINACH_PATH."""
+    """Directories searched for modules, in order: file dir, cwd, SPINACH_PATH,
+    then the bundled standard library (spinachlang/stdlib)."""
     roots = [Path(base_dir), Path.cwd()]
     roots.extend(Path(p) for p in os.environ.get("SPINACH_PATH", "").split(os.pathsep) if p)
+    roots.append(_STDLIB_DIR)
     return roots
 
 

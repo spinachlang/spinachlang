@@ -7,16 +7,24 @@ from pytket import Qubit, Bit
 from .errors import SpinachError
 from .spinach_types import (
     Action,
+    AndCond,
+    BitCond,
     BitDeclaration,
+    CompareCond,
     ConditionalAction,
+    ControlledPart,
     Export,
     FromImport,
-    Import,
     GateCall,
     GatePipeByName,
     GatePipeline,
+    Import,
     InstructionDeclaration,
     ListDeclaration,
+    NotCond,
+    OrCond,
+    PartGroup,
+    PipelineCall,
     QubitDeclaration,
 )
 
@@ -34,12 +42,48 @@ def _count(value: Union[int, float]) -> int:
 
 
 def _parts(payload: list) -> list:
-    return [
-        GateCall(name=part["name"], args=list(part.get("args", [])))
-        if part["type"] == "gate"
-        else GatePipeByName(name=part["name"], rev=part["rev"])
-        for part in payload
-    ]
+    parts = []
+    for part in payload:
+        kind = part["type"]
+        if kind == "gate":
+            parts.append(GateCall(name=part["name"], args=list(part.get("args", []))))
+        elif kind == "ref":
+            parts.append(GatePipeByName(name=part["name"], rev=part["rev"]))
+        elif kind == "call":
+            parts.append(
+                PipelineCall(
+                    name=part["name"],
+                    args=list(part.get("args", [])),
+                    rev=part.get("rev", False),
+                )
+            )
+        elif kind == "group":
+            parts.append(PartGroup(parts=_parts(part["parts"])))
+        elif kind == "controlled":
+            parts.append(
+                ControlledPart(
+                    inner=_parts([part["inner"]])[0],
+                    controls=list(part["controls"]),
+                )
+            )
+        else:
+            raise SpinachError(f"unknown pipeline part type {kind!r} from parser")
+    return parts
+
+
+def _cond(payload) -> object:
+    kind = payload["type"]
+    if kind == "bit":
+        return BitCond(name=payload["name"])
+    if kind == "compare":
+        return CompareCond(name=payload["name"], op=payload["op"], value=payload["value"])
+    if kind == "not":
+        return NotCond(cond=_cond(payload["cond"]))
+    if kind == "and":
+        return AndCond(conds=[_cond(c) for c in payload["conds"]])
+    if kind == "or":
+        return OrCond(conds=[_cond(c) for c in payload["conds"]])
+    raise SpinachError(f"unknown condition type {kind!r} from parser")
 
 
 def _target(target):
@@ -77,7 +121,10 @@ def build(payload: list) -> list:
             nodes.append(
                 InstructionDeclaration(
                     name=stmt["name"],
-                    pipeline=GatePipeline(parts=_parts(stmt["pipeline"])),
+                    pipeline=GatePipeline(
+                        parts=_parts(stmt["pipeline"]),
+                        params=list(stmt.get("params", [])),
+                    ),
                 )
             )
         elif kind == "action":
@@ -94,7 +141,7 @@ def build(payload: list) -> list:
             nodes.append(
                 ConditionalAction(
                     target=_target(stmt["target"]),
-                    condition_bit=stmt["bit"],
+                    condition=_cond(stmt["cond"]),
                     if_pipeline=GatePipeline(parts=_parts(stmt["if_pipeline"])),
                     else_pipeline=(
                         GatePipeline(parts=_parts(else_pipeline))

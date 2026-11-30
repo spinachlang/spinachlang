@@ -1,20 +1,34 @@
 """backend of spinach"""
 # pylint: disable=too-many-lines
+import functools
 import json
+import math
 from collections import ChainMap
 import os
 import tempfile
 from typing import Callable, Optional, Union
+import numpy as np
+import sympy
 from pytket import Circuit, Qubit, Bit
+from pytket.circuit import CircBox, QControlBox, StatePreparationBox
+from pytket.circuit import logic_exp
 from pytket.qasm import circuit_to_qasm_str
 from pytket.qasm.qasm import QASMUnsupportedError
 from .errors import SpinachError
 from .importer import ModuleNamespace, from_import_module, import_module
 from .spinach_types import Export, FromImport, Import
 from .spinach_types import (
+    AndCond,
+    BitCond,
+    CompareCond,
+    ControlledPart,
     GateCall,
     GatePipeByName,
     GatePipeline,
+    NotCond,
+    OrCond,
+    PartGroup,
+    PipelineCall,
     QubitDeclaration,
     BitDeclaration,
     InstructionDeclaration,
@@ -387,7 +401,6 @@ class Backend:
             are not remapped; they must not exceed the sub-circuit qubit count.
           - Conditional CIRCBOX is not supported.
         """
-        from pytket.circuit import CircBox  # pylint: disable=import-outside-toplevel
         if not args:
             raise SpinachError(
                 "CIRCBOX requires one argument: the name of a declared instruction pipeline. "
@@ -508,6 +521,62 @@ class Backend:
         Backend.__ensure_bit(c, src)
         Backend.__ensure_bit(c, target)
         c.add_c_copybits([src], [target])
+    # ── Basis measurement (MX / MY / MZ) and state preparation (PREP) ──
+    @staticmethod
+    def __handle_measure_basis(c: Circuit, targets: list, args: list, basis: str, cond: Optional[dict] = None):
+        """Measure in the X / Y / Z basis: rotate into the Z basis, then Measure.
+        MX = H then M;  MY = Sdg then H then M;  MZ = M."""
+        def _measure(qubit: Qubit) -> None:
+            if basis == "X":
+                c.H(qubit)
+            elif basis == "Y":
+                c.Sdg(qubit)
+                c.H(qubit)
+            bit = args[0] if (args and isinstance(args[0], Bit)) else Bit(Backend.DEFAULT_BIT_REGISTER, qubit.index[0])
+            Backend.__ensure_bit(c, bit)
+            c.Measure(qubit, bit, **(cond or {}))
+        list(map(_measure, [t for t in targets if isinstance(t, Qubit)]))
+    @staticmethod
+    def __handle_mx(c: Circuit, targets: list, args: list, cond: Optional[dict] = None):
+        """Measure in the X basis"""
+        Backend.__handle_measure_basis(c, targets, args, "X", cond)
+    @staticmethod
+    def __handle_my(c: Circuit, targets: list, args: list, cond: Optional[dict] = None):
+        """Measure in the Y basis"""
+        Backend.__handle_measure_basis(c, targets, args, "Y", cond)
+    @staticmethod
+    def __handle_mz(c: Circuit, targets: list, args: list, cond: Optional[dict] = None):
+        """Measure in the Z basis (same as M)"""
+        Backend.__handle_measure_basis(c, targets, args, "Z", cond)
+    @staticmethod
+    def __handle_prep(c: Circuit, targets: list, args: list, cond: Optional[dict] = None):
+        """PREP([a0, ..., a_{2^n - 1}]) -> qubits — prepare a state from amplitudes.
+        Amplitudes are auto-normalized; the first target qubit is the least
+        significant bit of the amplitude index."""
+        if cond:
+            raise SpinachError("PREP cannot be used inside a conditional (if/else) branch.")
+        if len(args) != 1 or not isinstance(args[0], list):
+            raise SpinachError(
+                "PREP requires exactly one amplitude list: PREP([a0, a1, ...]) -> qubits"
+            )
+        raw = args[0]
+        if any(isinstance(a, (bool, str, sympy.Symbol)) for a in raw):
+            raise SpinachError("PREP amplitudes must be numbers, got a name or symbol")
+        amps = [float(a) for a in raw]
+        qubit_targets = [t for t in targets if isinstance(t, Qubit)]
+        n = len(qubit_targets)
+        if n == 0:
+            raise SpinachError("PREP requires at least one qubit target.")
+        if len(amps) != 2 ** n:
+            raise SpinachError(
+                f"PREP needs exactly 2^{n} = {2 ** n} amplitudes for {n} qubit(s), got {len(amps)}"
+            )
+        norm = math.sqrt(sum(a * a for a in amps))
+        if norm == 0:
+            raise SpinachError("PREP amplitudes must not all be zero")
+        vec = np.array([a / norm for a in amps], dtype=complex)
+        list(map(lambda q: Backend.__ensure_qubit(c, q), qubit_targets))
+        c.add_state_preparation_box(StatePreparationBox(vec), qubit_targets)
     __qubit_dispatch: dict = {
         # ── Single-qubit ──────────────────────────────────────────────
         "N":        __handle_x_gate,
@@ -579,9 +648,13 @@ class Backend:
         # ── Group (already list-based, no _per_target wrapping) ───────
         "M":        __handle_measure_group,
         "MEASURE":  __handle_measure_group,
+        "MX":       __handle_mx,
+        "MY":       __handle_my,
+        "MZ":       __handle_mz,
         "BARRIER":  __handle_barrier_group,
         "PHASE":    __handle_phase_group,
         "CIRCBOX":  __handle_circbox_group,
+        "PREP":     __handle_prep,
     }
     __bit_dispatch: dict = {
         "NOT":  __handle_not_bit,
@@ -620,8 +693,30 @@ class Backend:
                 q = Qubit(Backend.DEFAULT_QUBIT_REGISTER, arg)
                 Backend.__ensure_qubit(c, q)
                 return q
+            case sympy.Symbol():
+                raise SpinachError(
+                    f"unknown name {arg.name!r} — it is not declared. Symbolic names are only "
+                    "valid as gate angles (e.g. RZ(theta))"
+                )
             case _:
                 raise SpinachError(f"expected a qubit (index or qubit name), got {arg!r}")
+
+    @staticmethod
+    def __symbol_table(index: dict) -> dict:
+        """The shared {name: sympy.Symbol} table for symbolic gate angles."""
+        maps = index.maps if isinstance(index, ChainMap) else [index]
+        for m in maps:
+            if Backend._SYMBOLS_KEY in m:
+                return m[Backend._SYMBOLS_KEY]
+        return {}
+
+    @staticmethod
+    def __symbol(index: dict, name: str):
+        """Return (creating if needed) the sympy Symbol for an undeclared arg name."""
+        table = Backend.__symbol_table(index)
+        if name not in table:
+            table[name] = sympy.Symbol(name)
+        return table[name]
 
     # ── Adjoints (for the reverse operator `<-`, which is the unitary inverse) ──
     _SELF_ADJOINT_GATES = frozenset({
@@ -637,7 +732,13 @@ class Backend:
         "ZZPH": {0}, "XXPH": {0}, "YYPH": {0}, "ISWAP": {0}, "XXP3": {0},
         "FSIM": {0, 1}, "TK2": {0, 1, 2}, "PHISWAP": {1}, "PX": {0}, "PHASEDX": {0},
     }
-    _NON_REVERSIBLE = frozenset({"M", "MEASURE", "RESET", "R", "SET", "AND", "OR", "XOR", "COPY", "CIRCBOX"})
+    _NON_REVERSIBLE = frozenset({
+        "M", "MEASURE", "MX", "MY", "MZ", "RESET", "R", "SET", "AND", "OR", "XOR", "COPY", "CIRCBOX",
+    })
+    _ONE_QUBIT_RETARGET = frozenset({
+        "X", "N", "Y", "Z", "H", "S", "ST", "T", "TT", "SX", "SXDG", "V", "VDG",
+    })
+    _SYMBOLS_KEY = "__symbols__"
 
     @staticmethod
     def __adjoint_gate_call(part: GateCall) -> GateCall:
@@ -646,6 +747,11 @@ class Backend:
         if name in Backend._NON_REVERSIBLE:
             raise SpinachError(
                 f"'{name}' is not reversible and cannot appear in a reversed (<-) pipeline"
+            )
+        if name == "PREP":
+            raise SpinachError(
+                "PREP is a state preparation, not a self-adjoint gate — its inverse is not "
+                "expressible as PREP, so it cannot appear in a reversed (<-) pipeline"
             )
         if name in Backend._SELF_ADJOINT_GATES:
             return part
@@ -703,7 +809,7 @@ class Backend:
 
     # ── Pipeline execution engine ──
     @staticmethod
-    def __execute_pipeline_for_targets(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    def __execute_pipeline_for_targets(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-branches,too-many-statements
         targets: list,
         pipeline: GatePipeline,
         c: Circuit,
@@ -725,14 +831,22 @@ class Backend:
                 return x
             value = Backend.__lookup(index, x)
             if value is None:
-                raise SpinachError(f"unknown name {x!r} in the arguments of gate {gate_name!r}")
-            if isinstance(value, list) or (isinstance(value, GatePipeline) and gate_name != "CIRCBOX"):
+                # undeclared name in a gate argument: a symbolic parameter (angle)
+                return Backend.__symbol(index, x)
+            if isinstance(value, list) and gate_name not in ("CIRCBOX", "PREP"):
                 raise SpinachError(
                     f"name {x!r} is not a qubit, bit or number, so it cannot be an argument of {gate_name!r}"
+                )
+            if isinstance(value, GatePipeline) and gate_name != "CIRCBOX":
+                raise SpinachError(
+                    f"name {x!r} is an instruction, not a qubit, bit or number, "
+                    f"so it cannot be an argument of {gate_name!r}"
                 )
             return value
 
         def _process_part(part) -> None:
+            qubit_targets = [t for t in targets if isinstance(t, Qubit)]
+            bit_targets = [t for t in targets if isinstance(t, Bit)]
             if isinstance(part, GatePipeByName):
                 if part.name in seen:
                     raise SpinachError(f"cyclic instruction reference: {part.name!r} refers to itself")
@@ -749,11 +863,54 @@ class Backend:
                     dagger=dagger != part.rev,
                 )
                 return
+            if isinstance(part, PipelineCall):
+                if part.name in seen:
+                    raise SpinachError(f"cyclic instruction reference: {part.name!r} refers to itself")
+                sub, scope = Backend.__lookup_scoped(index, part.name)
+                if not isinstance(sub, GatePipeline):
+                    raise SpinachError(
+                        f"unknown instruction {part.name!r} — declare it first with '<name>(params) : <pipeline>'"
+                    )
+                resolved = [_resolve_arg(a, part.name) for a in part.args]
+                params = sub.params or []
+                binding = {}
+                if params:
+                    if len(resolved) == len(params):
+                        binding = dict(zip(params, resolved))
+                    elif len(resolved) == len(params) - 1 and len(qubit_targets) == 1:
+                        binding = dict(zip(params, [qubit_targets[0], *resolved]))
+                    else:
+                        raise SpinachError(
+                            f"instruction {part.name!r} takes {len(params)} argument(s) "
+                            f"(or {len(params) - 1} plus the action target), got {len(resolved)}"
+                        )
+                body = Backend.__substitute(sub.parts, binding)
+                if sub.scope is not None:
+                    scope = ChainMap(sub.scope, scope)
+                Backend.__execute_pipeline_for_targets(
+                    targets, GatePipeline(parts=body), c, scope, cond,
+                    seen=seen | {part.name},
+                    dagger=dagger != part.rev,
+                )
+                return
+            if isinstance(part, PartGroup):
+                Backend.__execute_pipeline_for_targets(
+                    targets, GatePipeline(parts=part.parts), c, index, cond, seen=seen, dagger=dagger
+                )
+                return
+            if isinstance(part, ControlledPart):
+                Backend.__apply_controlled(part, targets, c, index, cond, seen, dagger, _resolve_arg)
+                return
             if dagger:
                 part = Backend.__adjoint_gate_call(part)
-            qubit_targets = [t for t in targets if isinstance(t, Qubit)]
-            bit_targets = [t for t in targets if isinstance(t, Bit)]
             number_args = [_resolve_arg(x, part.name) for x in part.args]
+            if part.name in Backend._ONE_QUBIT_RETARGET and len(number_args) == 1:
+                # inside a parameterized pipeline, H(b) applies H to the parameter qubit b
+                a0 = number_args[0]
+                if isinstance(a0, Qubit):
+                    qubit_targets = [a0]
+                elif isinstance(a0, int) and not isinstance(a0, bool) and a0 >= 0:
+                    qubit_targets = [Qubit(Backend.DEFAULT_QUBIT_REGISTER, a0)]
             # pre-flight lookup (raises before any circuit mutation)
             qubit_fn = Backend.__qubit_dispatch.get(part.name) if qubit_targets else None
             bit_fn = Backend.__bit_dispatch.get(part.name) if bit_targets else None
@@ -771,6 +928,120 @@ class Backend:
                 bit_fn(c, bit_targets, number_args, cond)
 
         list(map(_process_part, parts))
+
+    @staticmethod
+    def __substitute(parts: list, binding: dict) -> list:
+        """Replace pipeline parameter names in gate args by their bound values."""
+        if not binding:
+            return parts
+
+        def _sub_atom(a):
+            if isinstance(a, str) and a in binding:
+                return binding[a]
+            if isinstance(a, list):
+                return [_sub_atom(x) for x in a]
+            return a
+
+        def _sub_part(p):
+            if isinstance(p, GateCall):
+                return GateCall(name=p.name, args=[_sub_atom(a) for a in p.args])
+            if isinstance(p, PipelineCall):
+                return PipelineCall(name=p.name, args=[_sub_atom(a) for a in p.args], rev=p.rev)
+            if isinstance(p, PartGroup):
+                return PartGroup(parts=[_sub_part(x) for x in p.parts])
+            if isinstance(p, ControlledPart):
+                return ControlledPart(inner=_sub_part(p.inner), controls=[_sub_atom(a) for a in p.controls])
+            return p
+
+        return [_sub_part(p) for p in parts]
+
+    @staticmethod
+    def __collect_part_qubits(part, index: dict, seen: frozenset) -> list:  # pylint: disable=too-many-branches
+        """All qubits referenced by name or index inside a part (for control boxes)."""
+        found: list = []
+
+        def _add(value) -> None:
+            if isinstance(value, Qubit) and value not in found:
+                found.append(value)
+
+        def _walk_atom(a, sc) -> None:
+            if isinstance(a, str):
+                v = Backend.__lookup(sc, a)
+                if isinstance(v, Qubit):
+                    _add(v)
+            elif isinstance(a, int) and not isinstance(a, bool) and a >= 0:
+                _add(Qubit(Backend.DEFAULT_QUBIT_REGISTER, a))
+            elif isinstance(a, list):
+                for x in a:
+                    _walk_atom(x, sc)
+
+        def _walk(p, sc, sn) -> None:  # pylint: disable=too-many-branches,too-many-statements
+            if isinstance(p, GateCall):
+                for a in p.args:
+                    _walk_atom(a, sc)
+            elif isinstance(p, (GatePipeByName, PipelineCall)):
+                if p.name in sn:
+                    return
+                sub, scope = Backend.__lookup_scoped(sc, p.name)
+                if isinstance(sub, GatePipeline):
+                    for q in sub.parts:
+                        _walk(q, ChainMap(sub.scope, scope) if sub.scope else scope, sn | {p.name})
+                if isinstance(p, PipelineCall):
+                    for a in p.args:
+                        _walk_atom(a, sc)
+            elif isinstance(p, PartGroup):
+                for q in p.parts:
+                    _walk(q, sc, sn)
+            elif isinstance(p, ControlledPart):
+                _walk(p.inner, sc, sn)
+                for a in p.controls:
+                    _walk_atom(a, sc)
+
+        _walk(part, index, seen)
+        return found
+
+    @staticmethod
+    def __apply_controlled(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+        part: ControlledPart,
+        targets: list,
+        c: Circuit,
+        index: dict,
+        cond: Optional[dict],
+        seen: frozenset,
+        dagger: bool,
+        resolve_arg,
+    ) -> None:
+        """Apply `inner ~ controls`: build the inner circuit in a sub-circuit and
+        wrap it in a pytket QControlBox (quantum-controlled operation)."""
+        if cond:
+            raise SpinachError(
+                "cannot combine a classical 'if' condition with a quantum '~' control on the same gate"
+            )
+        inner = part.inner
+        if isinstance(inner, GateCall) and inner.name in Backend._NON_REVERSIBLE:
+            raise SpinachError(f"'{inner.name}' is not unitary and cannot be quantum-controlled with '~'")
+        controls = [Backend.__qubit_arg(c, resolve_arg(a, "~")) for a in part.controls]
+        qubit_targets = [t for t in targets if isinstance(t, Qubit)]
+        if not qubit_targets:
+            raise SpinachError("a '~' controlled gate needs at least one qubit target")
+        if set(controls) & set(qubit_targets):
+            raise SpinachError("control qubit and target qubit must differ in a '~' controlled gate")
+        involved = list(qubit_targets)
+        for q in Backend.__collect_part_qubits(inner, index, seen):
+            if q not in involved:
+                involved.append(q)
+        sub = Circuit()
+        for q in involved:
+            sub.add_qubit(q)
+        Backend.__execute_pipeline_for_targets(
+            qubit_targets, GatePipeline(parts=[inner]), sub, index, dagger=dagger, seen=seen
+        )
+        for q in [*controls, *involved]:
+            Backend.__ensure_qubit(c, q)
+        c.add_qcontrolbox(
+            QControlBox(CircBox(sub), len(controls)),
+            [*controls, *sub.qubits],
+        )
 
     @staticmethod
     def __handle_pipeline(
@@ -836,32 +1107,122 @@ class Backend:
         for _ in range(count):
             Backend.__execute_pipeline_for_targets(targets, pipeline, c, index)
 
+    # ── Classical conditions (if / if-else) ──
     @staticmethod
-    def __handle_conditional_action(action: ConditionalAction, c: Circuit, index: dict):
+    def __resolve_cond_bits(name: str, index: dict) -> list:
+        """Resolve a condition name to a list of Bits (a bit-list reads as a little-endian int)."""
+        value, scope = Backend.__lookup_scoped(index, name)
+        if value is None:
+            raise SpinachError(
+                f"unknown name {name!r} used as condition. "
+                "Declare it first with '<name> : b <index>' or '<name> : [<bits>]'."
+            )
+        items = value if isinstance(value, list) else [value]
+        bits = []
+        for item in items:
+            if isinstance(item, Bit):
+                bits.append(item)
+            elif isinstance(item, int) and not isinstance(item, bool) and item >= 0:
+                bits.append(Bit(Backend.DEFAULT_BIT_REGISTER, item))
+            elif isinstance(item, str):
+                v = Backend.__lookup(scope, item)
+                if not isinstance(v, Bit):
+                    raise SpinachError(f"{item!r} in condition {name!r} is not a classical bit")
+                bits.append(v)
+            else:
+                raise SpinachError(f"condition {name!r} must contain only classical bits")
+        return bits
+
+    @staticmethod
+    def __compare_expr(bits: list, op: str, value) -> object:  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
+        """Build a pytket LogicExp comparing the little-endian bit-list `bits` to `value`."""
+        n = len(bits)
+        v = int(value)
+        if isinstance(value, float) and not float(value).is_integer():
+            raise SpinachError(f"comparison value must be an integer, got {value!r}")
+        if not 0 <= v < 2 ** n:
+            raise SpinachError(
+                f"value {v} out of range for {n} bit(s) (0..{2 ** n - 1}) in condition"
+            )
+        vb = [(v >> i) & 1 for i in range(n)]
+        eq_terms = [logic_exp.BitEq(bits[i], vb[i]) for i in range(n)]
+        neq_terms = [logic_exp.BitNeq(bits[i], vb[i]) for i in range(n)]
+        eq = functools.reduce(lambda a, b: a & b, eq_terms)
+        neq = functools.reduce(lambda a, b: a | b, neq_terms)
+        const_false = eq_terms[0] & neq_terms[0]
+        lt_terms = []
+        gt_terms = []
+        for i in range(n):
+            higher = [logic_exp.BitEq(bits[j], vb[j]) for j in range(i + 1, n)]
+            if vb[i] == 1:
+                term = logic_exp.BitEq(bits[i], 0)
+                for h in higher:
+                    term = term & h
+                lt_terms.append(term)
+            else:
+                term = logic_exp.BitEq(bits[i], 1)
+                for h in higher:
+                    term = term & h
+                gt_terms.append(term)
+        lt = functools.reduce(lambda a, b: a | b, lt_terms) if lt_terms else const_false
+        gt = functools.reduce(lambda a, b: a | b, gt_terms) if gt_terms else const_false
+        return {
+            "==": eq,
+            "!=": neq,
+            "<": lt,
+            "<=": lt | eq,
+            ">": gt,
+            ">=": gt | eq,
+        }[op]
+
+    @staticmethod
+    def __build_cond(cond, index: dict, negate: bool = False):
+        """Build a pytket LogicExp from a Cond AST node (negate=True for the else branch)."""
+        if isinstance(cond, BitCond):
+            bits = Backend.__resolve_cond_bits(cond.name, index)
+            if len(bits) != 1:
+                raise SpinachError(f"condition bit {cond.name!r} must be a single classical bit")
+            return logic_exp.BitEq(bits[0], 0) if negate else logic_exp.BitEq(bits[0], 1)
+        if isinstance(cond, CompareCond):
+            bits = Backend.__resolve_cond_bits(cond.name, index)
+            op = cond.op
+            if negate:
+                op = {"==": "!=", "!=": "==", "<": ">=", "<=": ">", ">": "<=", ">=": "<"}[op]
+            return Backend.__compare_expr(bits, op, cond.value)
+        if isinstance(cond, NotCond):
+            return Backend.__build_cond(cond.cond, index, not negate)
+        if isinstance(cond, AndCond):
+            exprs = [Backend.__build_cond(x, index, negate) for x in cond.conds]
+            combine = (lambda a, b: a | b) if negate else (lambda a, b: a & b)
+            return functools.reduce(combine, exprs)
+        if isinstance(cond, OrCond):
+            exprs = [Backend.__build_cond(x, index, negate) for x in cond.conds]
+            combine = (lambda a, b: a & b) if negate else (lambda a, b: a | b)
+            return functools.reduce(combine, exprs)
+        raise SpinachError(f"unknown condition node {type(cond).__name__}")
+
+    @staticmethod
+    def __handle_conditional_action(action: ConditionalAction, c: Circuit, index: dict):  # pylint: disable=too-many-locals
         """Handle a classically conditioned action (if / if-else)."""
-        condition_bit = Backend.__lookup(index, action.condition_bit)
-        if condition_bit is None:
-            raise SpinachError(
-                f"unknown classical bit {action.condition_bit!r} used as condition. "
-                "Declare it first with '<name> : b <index>'."
-            )
-        if not isinstance(condition_bit, Bit):
-            raise SpinachError(
-                f"{action.condition_bit!r} is not a classical Bit "
-                f"(got {type(condition_bit).__name__})."
-            )
-        Backend.__ensure_bit(c, condition_bit)
+        if isinstance(action.condition, BitCond):
+            bits = Backend.__resolve_cond_bits(action.condition.name, index)
+            if len(bits) != 1:
+                raise SpinachError(f"condition bit {action.condition.name!r} must be a single classical bit")
+            Backend.__ensure_bit(c, bits[0])
+            if_cond = {"condition_bits": [bits[0]], "condition_value": 1}
+            else_cond = {"condition_bits": [bits[0]], "condition_value": 0}
+        else:
+            if_cond = {"condition": Backend.__build_cond(action.condition, index)}
+            else_cond = {"condition": Backend.__build_cond(action.condition, index, negate=True)}
         targets = Backend.__resolve_targets(action.target, c, index)
 
         def _handle_target(target: Qubit) -> None:
             if not isinstance(target, Qubit):
                 raise SpinachError(f"conditional action target is not a Qubit (got {type(target).__name__})")
             Backend.__ensure_qubit(c, target)
-            Backend.__handle_pipeline(target, action.if_pipeline, c, index,
-                                       cond={"condition_bits": [condition_bit], "condition_value": 1})
+            Backend.__handle_pipeline(target, action.if_pipeline, c, index, cond=if_cond)
             if action.else_pipeline is not None:
-                Backend.__handle_pipeline(target, action.else_pipeline, c, index,
-                                           cond={"condition_bits": [condition_bit], "condition_value": 0})
+                Backend.__handle_pipeline(target, action.else_pipeline, c, index, cond=else_cond)
 
         list(map(_handle_target, targets))
 
@@ -883,7 +1244,7 @@ class Backend:
         declared qubit. `base_dir` is the directory used to resolve imports.
         """
         c = Circuit()
-        index: dict = {}
+        index: dict = {Backend._SYMBOLS_KEY: {}}
         cache: dict = {}
 
         def _declare(node) -> None:
@@ -919,6 +1280,24 @@ class Backend:
         list(map(_declare, ast_nodes))
         list(map(_execute, ast_nodes))
         return c
+
+    @staticmethod
+    def bind_symbols(circuit: Circuit, params: dict) -> None:
+        """Bind symbolic parameters (e.g. RZ(theta)) to concrete values on a circuit."""
+        free = circuit.free_symbols()
+        unknown = [k for k in params if sympy.Symbol(k) not in free]
+        if unknown:
+            raise SpinachError(
+                f"parameter(s) not used in the program: {', '.join(sorted(unknown))}"
+            )
+        circuit.symbol_substitution({sympy.Symbol(k): v for k, v in params.items()})
+        remaining = circuit.free_symbols()
+        if remaining:
+            raise SpinachError(
+                "unbound symbolic parameter(s): "
+                + ", ".join(sorted(str(s) for s in remaining))
+                + " — bind them with params={...} or --set name=value"
+            )
 
     @staticmethod
     def compile_to_openqasm(circuit: Circuit) -> str:

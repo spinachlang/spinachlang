@@ -8,15 +8,19 @@ class Spinach:
     """The spinach language"""
 
     @staticmethod
-    def create_circuit(code: str, base_dir: str = "."):
-        """generate a tket circuit from spinach code; base_dir resolves imports"""
-        return Backend.compile_to_circuit(parse_statements(code), base_dir=base_dir)
+    def create_circuit(code: str, base_dir: str = ".", params: dict | None = None):
+        """generate a tket circuit from spinach code; base_dir resolves imports.
+        params binds symbolic gate angles (e.g. RZ(theta)) to concrete values."""
+        circuit = Backend.compile_to_circuit(parse_statements(code), base_dir=base_dir)
+        if params:
+            Backend.bind_symbols(circuit, params)
+        return circuit
 
     # ── String output (CLI / file) ─────────────────────────────────────────
 
     @staticmethod
-    def compile(code: str, language: str, base_dir: str = ".") -> str:
-        """translate spinach code to other languages; base_dir resolves imports"""
+    def export(circuit, language: str) -> str:
+        """translate an already-built tket circuit to a target language"""
         dispatch = {
             "qasm":   Backend.compile_to_openqasm,
             "json":   Backend.compile_to_json,
@@ -31,7 +35,15 @@ class Spinach:
                 f"Unknown target language {language!r}. "
                 f"Valid options: {', '.join(sorted(dispatch))}"
             )
-        return dispatch[language](Spinach.create_circuit(code=code, base_dir=base_dir))
+        return dispatch[language](circuit)
+
+    @staticmethod
+    def compile(code: str, language: str, base_dir: str = ".", params: dict | None = None) -> str:
+        """translate spinach code to other languages; base_dir resolves imports;
+        params binds symbolic gate angles to concrete values before export"""
+        return Spinach.export(
+            Spinach.create_circuit(code=code, base_dir=base_dir, params=params), language
+        )
 
     # ── Native object output (library / simulation) ────────────────────────
 

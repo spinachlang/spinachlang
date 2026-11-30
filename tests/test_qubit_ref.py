@@ -87,7 +87,7 @@ class TestQubitRefParser(unittest.TestCase):
     def test_qubit_ref_conditional_target(self):
         cond = parse_statements("flag : b 0\nq 0 -> X if flag")[-1]
         self.assertEqual(cond.target, 0)
-        self.assertEqual(cond.condition_bit, "flag")
+        self.assertEqual(cond.condition.name, "flag")
 
     def test_qubit_ref_multiple_args(self):
         (action,) = parse_statements("0 -> CU1(0.5, q 1)")

@@ -40,7 +40,7 @@ def infer_output_path(
     return pathlib.Path(f"{in_path.stem}{ext_map[language]}")
 
 
-def main() -> None:
+def main() -> None:  # pylint: disable=too-many-statements
     """CLI entry point"""
     parser = argparse.ArgumentParser(
         prog="spinachlang",
@@ -63,6 +63,26 @@ def main() -> None:
         default=None,
         help="Output path (default: inferred from source and language). Use '-' for stdout.",
     )
+    parser.add_argument(
+        "--set",
+        dest="params",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="Bind a symbolic gate angle (repeatable): --set theta=0.5",
+    )
+    parser.add_argument(
+        "--max-qubits",
+        type=int,
+        default=None,
+        help="Fail if the compiled circuit uses more than this many qubits.",
+    )
+    parser.add_argument(
+        "--max-depth",
+        type=int,
+        default=None,
+        help="Fail if the compiled circuit is deeper than this.",
+    )
     args = parser.parse_args()
 
     try:
@@ -82,8 +102,29 @@ def main() -> None:
         if args.source == "-"
         else pathlib.Path(args.source).resolve().parent
     )
+    params = {}
+    for item in args.params:
+        if "=" not in item:
+            sys.stderr.write(f"[Input Error] --set expects NAME=VALUE, got {item!r}\n")
+            sys.exit(ExitCode.INVALID_INPUT)
+        name, _, raw = item.partition("=")
+        try:
+            params[name] = float(raw)
+        except ValueError:
+            sys.stderr.write(f"[Input Error] --set value must be a number, got {raw!r}\n")
+            sys.exit(ExitCode.INVALID_INPUT)
+
     try:
-        compiled = Spinach.compile(code=code, language=args.language, base_dir=str(base_dir))
+        circuit = Spinach.create_circuit(code=code, base_dir=str(base_dir), params=params or None)
+        if args.max_qubits is not None and circuit.n_qubits > args.max_qubits:
+            raise SpinachError(
+                f"circuit uses {circuit.n_qubits} qubits, exceeding --max-qubits {args.max_qubits}"
+            )
+        if args.max_depth is not None and circuit.depth() > args.max_depth:
+            raise SpinachError(
+                f"circuit depth is {circuit.depth()}, exceeding --max-depth {args.max_depth}"
+            )
+        compiled = Spinach.export(circuit, args.language)
     except (SpinachError, ValueError, KeyError) as e:
         sys.stderr.write(f"[Compile Error] {e}\n")
         sys.exit(ExitCode.INVALID_INPUT)

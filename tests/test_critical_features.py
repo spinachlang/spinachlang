@@ -12,6 +12,7 @@ from spinachlang.spinach import Spinach
 from spinachlang.parser import parse_statements
 from spinachlang.backend import Backend
 from spinachlang.spinach_types import (
+    BitCond,
     BitDeclaration,
     QubitDeclaration,
     ConditionalAction,
@@ -83,7 +84,7 @@ class TestConditionalActionType(unittest.TestCase):
         c, index = self._simple_circuit_with_bit()
         action = ConditionalAction(
             target="q0",
-            condition_bit="b0",
+            condition=BitCond(name="b0"),
             if_pipeline=GatePipeline(parts=[GateCall(name="X")]),
         )
         Backend.compile_to_circuit([
@@ -97,7 +98,7 @@ class TestConditionalActionType(unittest.TestCase):
             BitDeclaration(name="b0", bit=Bit("c", 0)),
             ConditionalAction(
                 target="q0",
-                condition_bit="b0",
+                condition=BitCond(name="b0"),
                 if_pipeline=GatePipeline(parts=[GateCall(name="X")]),
             ),
         ]
@@ -113,7 +114,7 @@ class TestConditionalActionType(unittest.TestCase):
             BitDeclaration(name="b0", bit=Bit("c", 0)),
             ConditionalAction(
                 target="q0",
-                condition_bit="b0",
+                condition=BitCond(name="b0"),
                 if_pipeline=GatePipeline(parts=[GateCall(name="X")]),
                 else_pipeline=GatePipeline(parts=[GateCall(name="Z")]),
             ),
@@ -129,7 +130,7 @@ class TestConditionalActionType(unittest.TestCase):
             QubitDeclaration(name="q0", qubit=Qubit("q", 0)),
             ConditionalAction(
                 target="q0",
-                condition_bit="ghost",
+                condition=BitCond(name="ghost"),
                 if_pipeline=GatePipeline(parts=[GateCall(name="X")]),
             ),
         ]
@@ -142,7 +143,7 @@ class TestConditionalActionType(unittest.TestCase):
             QubitDeclaration(name="q0", qubit=Qubit("q", 0)),
             ConditionalAction(
                 target="q0",
-                condition_bit="q0",   # q0 is a Qubit, not a Bit
+                condition=BitCond(name="q0"),   # q0 is a Qubit, not a Bit
                 if_pipeline=GatePipeline(parts=[GateCall(name="X")]),
             ),
         ]
@@ -157,7 +158,7 @@ class TestConditionalActionParser(unittest.TestCase):
         """'q0 -> X if b0' must parse into a ConditionalAction node."""
         (cond,) = parse_statements("q0 -> X if b0")
         self.assertIsInstance(cond, ConditionalAction)
-        self.assertEqual(cond.condition_bit, "b0")
+        self.assertEqual(cond.condition.name, "b0")
         self.assertIsNone(cond.else_pipeline)
 
     def test_if_else_parses(self):

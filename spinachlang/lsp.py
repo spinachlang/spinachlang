@@ -27,7 +27,7 @@ SERVER_NAME = "spinachlang-lsp"
 try:
     SERVER_VERSION = _pkg_version("spinachlang")
 except PackageNotFoundError:
-    SERVER_VERSION = "0.5.0"
+    SERVER_VERSION = "0.6.0"
 
 logger = logging.getLogger(SERVER_NAME)
 
@@ -92,6 +92,10 @@ _GATES: dict[str, tuple[str, str]] = {
     "XXP3":    ("XXP3(a,q1,q2) target","**XXPhase3(a,q1,q2)** — simultaneous XX on all pairs"),
     "M":       ("M [bit] target",   "**Measure** — collapses the qubit into a classical bit"),
     "MEASURE": ("MEASURE [bit] target","**Measure** — alias for M"),
+    "MX":      ("MX [bit] target",  "**Measure in X basis** — H then M"),
+    "MY":      ("MY [bit] target",  "**Measure in Y basis** — S†, H then M"),
+    "MZ":      ("MZ [bit] target",  "**Measure in Z basis** — alias for M"),
+    "PREP":    ("PREP([amps]) [qubits]","**State prep** — PREP([a0..a2^n-1]) prepares amplitudes (auto-normalized)"),
     "BARRIER": ("BARRIER ...",      "**Barrier** — prevents reordering across this point"),
     "PHASE":   ("PHASE(a) target",  "**Global phase** — adds e^{i·a·π} to the circuit scalar"),
     "CIRCBOX": ("CIRCBOX(name) [targets]","**CircBox** — embeds a named pipeline as a sub-circuit"),

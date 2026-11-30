@@ -35,7 +35,7 @@ class ListDeclaration(BaseModel):
     """Association of a list to a name"""
 
     name: str
-    items: List[Union[str, int]]
+    items: List[Any]
 
 
 class GatePipeByName(BaseModel):
@@ -49,14 +49,39 @@ class GateCall(BaseModel):
     """Call of a gate with it's arguments"""
 
     name: str
-    args: List[Union[str, int, float]] = Field(default_factory=list)
+    args: List[Any] = Field(default_factory=list)
+
+
+class PipelineCall(BaseModel):
+    """Call of a parameterized pipeline: name(arg, ...) [<-]"""
+
+    name: str
+    args: List[Any] = Field(default_factory=list)
+    rev: bool = False
+
+
+class PartGroup(BaseModel):
+    """A parenthesized sub-pipeline: (H | X)"""
+
+    parts: List["PartUnion"] = Field(default_factory=list)
+
+
+class ControlledPart(BaseModel):
+    """A part with quantum control qubits: inner ~ ctrl"""
+
+    inner: "PartUnion"
+    controls: List[Any] = Field(default_factory=list)
+
+
+PartUnion = Union[GateCall, GatePipeByName, PipelineCall, PartGroup, ControlledPart]
 
 
 class GatePipeline(BaseModel):
     """The representation of a pipeline"""
 
-    parts: List[Union[GateCall, GatePipeByName]]
+    parts: List[PartUnion]
     scope: Optional[Dict[str, Any]] = None
+    params: List[str] = Field(default_factory=list)
 
 
 class InstructionDeclaration(BaseModel):
@@ -96,15 +121,58 @@ class Export(BaseModel):
     star: bool = False
 
 
+class BitCond(BaseModel):
+    """if <bit>  — fires when the bit is 1"""
+
+    name: str
+
+
+class CompareCond(BaseModel):
+    """if <name> <op> <value> — compare a bit or a bit-list (as little-endian int)"""
+
+    name: str
+    op: str
+    value: Union[int, float]
+
+
+class NotCond(BaseModel):
+    """if not <cond>"""
+
+    cond: "CondUnion"
+
+
+class AndCond(BaseModel):
+    """if <cond> and <cond> ..."""
+
+    conds: List["CondUnion"]
+
+
+class OrCond(BaseModel):
+    """if <cond> or <cond> ..."""
+
+    conds: List["CondUnion"]
+
+
+CondUnion = Union[BitCond, CompareCond, NotCond, AndCond, OrCond]
+
+
 class ConditionalAction(BaseModel):
-    """A quantum gate pipeline applied conditionally on a classical bit.
+    """A gate pipeline applied conditionally on a classical condition.
 
     Maps to TKET's Conditional optype:
-      if_pipeline  fires when condition_bit == 1
-      else_pipeline fires when condition_bit == 0 (omit for if-only form)
+      if_pipeline  fires when the condition is true
+      else_pipeline fires when it is false (omit for if-only form)
     """
 
     target: Union[str, int, list]
-    condition_bit: str  # name that resolves to a BitDeclaration in the index
+    condition: CondUnion
     if_pipeline: GatePipeline
     else_pipeline: Optional[GatePipeline] = None
+
+
+PartGroup.model_rebuild()
+ControlledPart.model_rebuild()
+NotCond.model_rebuild()
+AndCond.model_rebuild()
+OrCond.model_rebuild()
+GatePipeline.model_rebuild()

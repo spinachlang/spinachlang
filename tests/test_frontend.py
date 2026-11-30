@@ -70,7 +70,7 @@ class TestFrontend(unittest.TestCase):
 
     def test_conditional(self):
         cond = parse_statements("q0 -> (H | X) if b0 else Z")[-1]
-        self.assertEqual(cond.condition_bit, "b0")
+        self.assertEqual(cond.condition.name, "b0")
         self.assertEqual([p.name for p in cond.else_pipeline.parts], ["Z"])
 
     def test_import_forms(self):
