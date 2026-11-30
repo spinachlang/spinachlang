@@ -10,6 +10,7 @@ class QubitDeclaration(BaseModel):
 
     name: str
     qubit: Qubit
+    span: Optional[List[int]] = None
 
     # pylint: disable=too-few-public-methods
     class Config:
@@ -23,6 +24,7 @@ class BitDeclaration(BaseModel):
 
     name: str
     bit: Bit
+    span: Optional[List[int]] = None
 
     # pylint: disable=too-few-public-methods
     class Config:
@@ -36,6 +38,7 @@ class ListDeclaration(BaseModel):
 
     name: str
     items: List[Any]
+    span: Optional[List[int]] = None
 
 
 class GatePipeByName(BaseModel):
@@ -89,6 +92,7 @@ class InstructionDeclaration(BaseModel):
 
     name: str
     pipeline: GatePipeline
+    span: Optional[List[int]] = None
 
 
 class Action(BaseModel):
@@ -104,6 +108,7 @@ class Import(BaseModel):
 
     module: str
     alias: Optional[str] = None
+    span: Optional[List[int]] = None
 
 
 class FromImport(BaseModel):
@@ -112,6 +117,7 @@ class FromImport(BaseModel):
     module: str
     items: List[Tuple[str, Optional[str]]] = Field(default_factory=list)
     star: bool = False
+    span: Optional[List[int]] = None
 
 
 class Export(BaseModel):

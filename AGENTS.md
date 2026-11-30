@@ -104,7 +104,7 @@ twine check dist/*
 ## Key Patterns & Conventions
 
 ### Rust parser (the only parser)
-`parse_statements()` in `parser.py` calls `spinach_parser.parse` (JSON → AST nodes via `json_ast.build`); `check_syntax()` wraps `spinach_parser.try_parse` for LSP diagnostics with line/col. The grammar lives in the spinach-parser repo (LALRPOP + hand-written contextual lexer).
+`parse_statements()` in `parser.py` calls `spinach_parser.parse` (JSON → AST nodes via `json_ast.build`); `check_syntax()` wraps `spinach_parser.try_parse` for LSP diagnostics with line/col. The grammar lives in the spinach-parser repo (LALRPOP + hand-written contextual lexer). Since spinach-parser 0.3.1, declaration/import statements carry a `span: [start, end]` byte-offset field (models in `spinach_types.py`), which `lsp.py` converts to line/col for go-to-definition, references, rename and the outline. `lsp.py` also resolves modules via `importer.resolve_module`/`search_roots` (definition into module files, module completion) and positions semantic diagnostics at the quoted name in the error. Editor extensions live in the spinachlang-lsp repo (VS Code + Neovim + others).
 
 ### Pydantic models with PyTKET types
 All AST node models in `spinach_types.py` use `class Config: arbitrary_types_allowed = True` because `Qubit` and `Bit` are C++ extension types Pydantic cannot introspect normally.
@@ -136,7 +136,7 @@ User-facing compile errors raise `SpinachError` (a `ValueError` subclass, `spina
 | `test_critical_features.py` | Conditional actions, list targets, repeat counts |
 | `test_extended_gates.py` | FCX/FCY/CCX/SWAP/rotation gates |
 | `test_high_features.py` | Named instructions, reverse pipelines, wildcard `*` |
-| `test_lsp.py` | LSP diagnostics and completions |
+| `test_lsp.py` | LSP: diagnostics, symbols, definition/references/rename, completion contexts + stdio end-to-end |
 
 Tests in `test_compiler.py` build AST nodes directly — useful for isolating backend logic without the parser. End-to-end tests prefer raw `.sph` strings via `Spinach.create_circuit()`.
 

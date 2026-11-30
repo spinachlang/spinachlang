@@ -103,6 +103,7 @@ def build(payload: list) -> list:
                         stmt["register"] or "q",
                         _index(stmt["index"], "qubit index"),
                     ),
+                    span=stmt.get("span"),
                 )
             )
         elif kind == "bit_decl":
@@ -113,10 +114,13 @@ def build(payload: list) -> list:
                         stmt["register"] or "c",
                         _index(stmt["index"], "bit index"),
                     ),
+                    span=stmt.get("span"),
                 )
             )
         elif kind == "list_decl":
-            nodes.append(ListDeclaration(name=stmt["name"], items=list(stmt["items"])))
+            nodes.append(
+                ListDeclaration(name=stmt["name"], items=list(stmt["items"]), span=stmt.get("span"))
+            )
         elif kind == "instruction_decl":
             nodes.append(
                 InstructionDeclaration(
@@ -125,6 +129,7 @@ def build(payload: list) -> list:
                         parts=_parts(stmt["pipeline"]),
                         params=list(stmt.get("params", [])),
                     ),
+                    span=stmt.get("span"),
                 )
             )
         elif kind == "action":
@@ -151,13 +156,16 @@ def build(payload: list) -> list:
                 )
             )
         elif kind == "import":
-            nodes.append(Import(module=stmt["module"], alias=stmt["alias"]))
+            nodes.append(
+                Import(module=stmt["module"], alias=stmt["alias"], span=stmt.get("span"))
+            )
         elif kind == "from_import":
             nodes.append(
                 FromImport(
                     module=stmt["module"],
                     items=[tuple(item) for item in stmt["items"]],
                     star=stmt["star"],
+                    span=stmt.get("span"),
                 )
             )
         elif kind == "export":
