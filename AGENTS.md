@@ -6,9 +6,8 @@ SpinachLang is a quantum programming language compiler with a strict 5-stage pip
 
 ```
 .sph source
-  → Parser (Lark LALR, grammar.lark)          [spinachlang/parser.py]
-  → Lark Tree
-  → AstBuilder (Lark Transformer)              [spinachlang/ast_builder.py]
+  → parse_statements()                         [spinachlang/parser.py]
+      Rust parser (spinach_parser, hard dependency) → JSON → json_ast.build()
   → list[Pydantic AST nodes]                  [spinachlang/spinach_types.py]
   → Backend.compile_to_circuit()               [spinachlang/backend.py]
   → pytket.Circuit
@@ -79,7 +78,7 @@ Always use `Backend.DEFAULT_QUBIT_REGISTER = "q"` and `DEFAULT_BIT_REGISTER = "c
 # Install for development
 uv venv && source .venv/bin/activate
 uv pip install .                        # core
-uv pip install ".[backends]"            # optional: Cirq, Quil, Qiskit…
+uv pip install ".[pyquil]"             # optional: Quil output (Python <=3.12 only)
 
 # Run the compiler
 spinachlang -l qasm path/to/file.sph
@@ -104,20 +103,26 @@ twine check dist/*
 
 ## Key Patterns & Conventions
 
-### Lark grammar cache
-`_build_parser()` in `parser.py` is decorated with `@lru_cache(maxsize=1)` — the grammar file is read and compiled once per process. Do not call `Lark(...)` anywhere else.
+### Rust parser (the only parser)
+`parse_statements()` in `parser.py` calls `spinach_parser.parse` (JSON → AST nodes via `json_ast.build`); `check_syntax()` wraps `spinach_parser.try_parse` for LSP diagnostics with line/col. The grammar lives in the spinach-parser repo (LALRPOP + hand-written contextual lexer). Since spinach-parser 0.3.1, declaration/import statements carry a `span: [start, end]` byte-offset field (models in `spinach_types.py`), which `lsp.py` converts to line/col for go-to-definition, references, rename and the outline. `lsp.py` also resolves modules via `importer.resolve_module`/`search_roots` (definition into module files, module completion) and positions semantic diagnostics at the quoted name in the error. Editor extensions live in the spinachlang-lsp repo (VS Code + Neovim + others).
 
 ### Pydantic models with PyTKET types
 All AST node models in `spinach_types.py` use `class Config: arbitrary_types_allowed = True` because `Qubit` and `Bit` are C++ extension types Pydantic cannot introspect normally.
 
-### Functional reduce over AST
-`Backend.compile_to_circuit()` uses `functools.reduce` + `match/case` to fold AST nodes into a `(Circuit, index)` pair. `index` is a flat `dict[str, Qubit | Bit | GatePipeline | list]` built up as declarations are processed — it serves as the symbol table.
+### Imports (Python-style)
+`import a.b [as x]`, `from a.b import x [as y], ...` / `*`, and `export : [...]` / `export : *` in library files. The bundled stdlib lives in `spinachlang/stdlib/` (`bell`, `ghz`, `qft`, `adder`, `compare`; last search root in `importer.search_roots`, packaged via `[tool.setuptools.package-data]`). Resolved by `importer.py` (file dir → cwd → `SPINACH_PATH`; `a/b/c.sph` or `a/b/c/__init__.sph`; cached per compilation; cycles rejected). Imported files contribute declarations only — their actions never run. Dotted refs (`m.thing`) resolve through `ModuleNamespace` in `Backend.__lookup_scoped`; pipelines imported via `from` carry their module scope on `GatePipeline.scope` so their inner names resolve in the module. `compile_to_circuit(ast_nodes, base_dir=".")`; the CLI passes the source file's directory. Newer abstractions: parameterized pipelines (`name(p) : ...`, call `t -> name(args)` — one fewer arg binds the target to the first param; `__substitute` rewrites args), quantum control `~` (`ControlledPart` → `QControlBox` via `__apply_controlled`), rich conditions (`Cond` AST → pytket `logic_exp`, `__build_cond`/`__compare_expr`; plain `if b` keeps the legacy `condition_bits` path), symbolic angles (undeclared arg names become `sympy.Symbol` via `__symbol_table`, bound by `Backend.bind_symbols`), `MX`/`MY`/`MZ` basis measurement, `PREP([...])` state preparation (`StatePreparationBox`, big-endian target order: the first target qubit is the most significant bit of the amplitude index). CLI: `--set name=value`, `--max-qubits`, `--max-depth`.
+
+### Two-pass AST processing
+`Backend.compile_to_circuit()` first registers all declarations into `index` (a flat `dict[str, Qubit | Bit | GatePipeline | list]` — the symbol table; duplicates are rejected and declared qubits/bits are added to the circuit immediately), then executes actions in source order with `match/case`.
+
+### Reverse (`<-`) is the adjoint
+A named pipeline used with `<-` runs as its unitary inverse: parts in reverse order, each gate replaced by its adjoint (`Backend.__adjoint_gate_call` — self-adjoint gates, name swaps like S↔ST, negated angles, TK1/U2/U3 permutations). Non-unitary ops (M, RESET, SET, AND, …) raise `SpinachError` in a reversed pipeline. Cyclic instruction references are detected via a `seen` set and raise `SpinachError`.
 
 ### Optional backend imports
 `compile_to_cirq_python` and `compile_to_quil` import `pytket.extensions.*` inside the function body and raise `ImportError` with an install hint if missing. Follow this pattern for any new optional backend.
 
-### ExitCode enum
-CLI errors always call `sys.exit(ExitCode.<CODE>)` (defined in `exit_code.py`). Never use bare integer exit codes.
+### Errors and exit codes
+User-facing compile errors raise `SpinachError` (a `ValueError` subclass, `spinachlang/errors.py`); `main.py` catches it (plus Lark `UnexpectedInput`/`VisitError`) and exits with `ExitCode.INVALID_INPUT`. CLI errors always call `sys.exit(ExitCode.<CODE>)` (defined in `exit_code.py`). Never use bare integer exit codes.
 
 ---
 
@@ -131,7 +136,7 @@ CLI errors always call `sys.exit(ExitCode.<CODE>)` (defined in `exit_code.py`). 
 | `test_critical_features.py` | Conditional actions, list targets, repeat counts |
 | `test_extended_gates.py` | FCX/FCY/CCX/SWAP/rotation gates |
 | `test_high_features.py` | Named instructions, reverse pipelines, wildcard `*` |
-| `test_lsp.py` | LSP diagnostics and completions |
+| `test_lsp.py` | LSP: diagnostics, symbols, definition/references/rename, completion contexts + stdio end-to-end |
 
 Tests in `test_compiler.py` build AST nodes directly — useful for isolating backend logic without the parser. End-to-end tests prefer raw `.sph` strings via `Spinach.create_circuit()`.
 
@@ -141,7 +146,10 @@ Tests in `test_compiler.py` build AST nodes directly — useful for isolating ba
 
 | Path | Purpose |
 |------|---------|
-| `spinachlang/grammar.lark` | Authoritative Spinach grammar (LALR) |
+| `spinachlang/parser.py` | `parse_statements` / `check_syntax` over the Rust parser |
+| `spinachlang/json_ast.py` | JSON (from the Rust parser) → AST nodes |
+| `spinachlang/importer.py` | module resolution, `SPINACH_PATH`, caches, export lists |
+| `spinachlang/errors.py` | `SpinachError` — user-facing compile errors |
 | `spinachlang/spinach_types.py` | All AST node Pydantic models |
 | `spinachlang/backend.py` | Gate dispatch tables + circuit builder |
 | `spinachlang/spinach.py` | Thin façade wiring parser → AST → backend |

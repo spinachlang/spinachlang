@@ -1,0 +1,7 @@
+# 2-qubit Quantum Fourier Transform.
+# `self` is the least significant qubit, `b` the most significant.
+# Usage:  from qft import qft2
+#         q0 -> qft2(q1)
+export : [qft2]
+
+qft2(self, b) : H | CU1(0.5, b) | H(b) | SWAP(b)

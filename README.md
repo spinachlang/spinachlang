@@ -31,10 +31,10 @@ uv pip install spinachlang
 spinachlang --help
 ```
 
-To also install optional quantum backend extensions (Cirq, Quil, Qiskit, etc.):
+The parser is Rust ([spinach-parser](https://github.com/spinachlang/spinach-parser), a core dependency). Cirq, Qiskit, Braket and QIR outputs are also included by default. The only optional extra is:
 
 ```bash
-uv pip install "spinachlang[backends]"
+uv pip install "spinachlang[pyquil]"   # Quil output (Python <=3.12 only)
 ```
 
 ### NixOS
@@ -131,6 +131,37 @@ nix-shell --run '.venv/bin/pytest tests/ -v'
 
 ---
 
+## Imports
+
+Spinach also has higher-level building blocks: **parameterized pipelines** and
+**symbolic angles** (`rot(t) : RZ(t)` then `q 0 -> rot(theta)`, bind with
+`--set theta=0.5`), **quantum control** (`q 2 -> X ~ q 1`), rich **classical
+conditions** (`q 2 -> X if bits == 3`, `and`/`or`/`not`), **basis measurement**
+(`MX` / `MY` / `MZ`), **state preparation** (`qs -> PREP([0.5, 0.5, 0.5, 0.5])`),
+and a bundled **stdlib** (`from bell import bell`, `from adder import adder2`,
+`from compare import lt2`, ...). CLI also supports
+`--max-qubits N` / `--max-depth N`.
+
+Files can import each other Python-style — see [the docs](https://spinachlang.github.io/spinachsite/docs/imports):
+
+```spinach
+# gates.sph (library)
+export : [pair, qa, qb]
+qa : q 0
+qb : q 1
+pair : H | FCX(qb)
+```
+
+```spinach
+# main.sph
+import gates
+from gates import qa
+qa -> gates.pair
+* -> M
+```
+
+---
+
 ## Gate Reference
 
 All angles are expressed in **half-turns** (multiples of π).  
@@ -150,7 +181,7 @@ All angles are expressed in **half-turns** (multiples of π).
 | `TT` | `Tdg` | — | T† |
 | `SX` | `SX` | — | √X |
 | `SXDG` | `SXdg` | — | √X† |
-| `V` | `V` | — | V gate (≡ √X in TKET) |
+| `V` | `V` | — | √X up to a global phase (`SX` is the exact √X) |
 | `VDG` | `Vdg` | — | V† |
 | `RX(a)` | `Rx` | 1 angle | Rotation around X |
 | `RY(a)` | `Ry` | 1 angle | Rotation around Y |

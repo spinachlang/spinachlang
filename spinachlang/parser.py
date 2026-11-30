@@ -1,38 +1,26 @@
-"""frontend of spinach"""
+"""Frontend of spinach: source text to AST nodes via the Rust parser."""
 
-from __future__ import annotations
+import json
 
-from functools import lru_cache
-from pathlib import Path
+from spinach_parser import parse as _rust_parse  # pylint: disable=no-name-in-module
+from spinach_parser import try_parse as _rust_try_parse  # pylint: disable=no-name-in-module
 
-from lark import Lark
+from .errors import SpinachError
+from .json_ast import build as build_from_json
 
 
-@lru_cache(maxsize=1)
-def _build_parser() -> Lark:
-
-    grammar_path = Path(__file__).resolve().parent / "grammar.lark"
+def parse_statements(code: str) -> list:
+    """Parse *code* into a list of AST nodes. Parse errors raise SpinachError."""
     try:
-        grammar = grammar_path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        raise FileNotFoundError(
-            f"Spinach grammar file not found: {grammar_path}"
-        ) from None
-    except PermissionError:
-        raise PermissionError(
-            f"Permission denied reading grammar file: {grammar_path}"
-        ) from None
-    return Lark(grammar, start="start", parser="lalr")
+        payload = _rust_parse(code)
+    except ValueError as exc:
+        raise SpinachError(str(exc)) from exc
+    return build_from_json(json.loads(payload))
 
 
-class Parser:  # pylint: disable=too-few-public-methods
-    """Frontend wrapper that exposes a single entry point for parsing Spinach source code."""
-
-    @staticmethod
-    def get_tree(code: str):
-        """Parse *code* and return the Lark parse tree.
-
-        The underlying Lark parser is built once per process (cached via
-        ``_build_parser``) so repeated calls incur only the parse cost.
-        """
-        return _build_parser().parse(code)
+def check_syntax(code: str):
+    """Return None if *code* parses, else (line, col, message) with 0-based line/col."""
+    result = json.loads(_rust_try_parse(code))
+    if result["ok"]:
+        return None
+    return (max(0, result["line"] - 1), max(0, result["col"] - 1), result["message"])
