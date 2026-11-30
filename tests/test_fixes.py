@@ -10,8 +10,7 @@ from pytket import OpType, Qubit
 from spinachlang import Spinach
 from spinachlang.backend import Backend
 from spinachlang.errors import SpinachError
-from spinachlang.parser import _rust_parse, Parser, parse_statements
-from spinachlang.ast_builder import AstBuilder
+from spinachlang.parser import parse_statements
 
 
 def _is_identity_up_to_phase(circuit) -> bool:
@@ -135,41 +134,15 @@ class TestQasmFallback(unittest.TestCase):
         self.assertIn("if(", qasm)
 
 
-class TestParserEquivalence(unittest.TestCase):
-    """The Rust parser and the Lark parser must produce identical circuits."""
+class TestParserIsRust(unittest.TestCase):
+    """The only parser is the Rust one; parse_statements uses it directly."""
 
-    SNIPPETS = [
-        "tom : q 0\ntom -> H\n",
-        "a : q ancilla 0\nb : q ancilla 1\na -> CX(b)\n",
-        "f : b result 3\nf -> SET(1)\n",
-        "bell : H | CX(1)\n0 -> 2 bell | bell <-\n",
-        "grp : [a, q 1, 2]\na : q 0\ngrp -> H\n",
-        "f : b 0\n0 -> (H | X) if f else (Z | S)\n",
-        "0 -> H | FCX(q 1) | RZ(0.25)\n* -> M\n",
-        "",
-        "# comment only\n",
-    ]
+    def test_parse_statements_uses_rust_parser(self):
+        import spinach_parser  # noqa: F401  (hard dependency)
 
-    def _lark_nodes(self, code):
-        return AstBuilder().transform(Parser.get_tree(code))
-
-    def test_rust_and_lark_produce_same_circuit(self):
-        if _rust_parse is None:
-            self.skipTest("spinach-parser (Rust) not installed")
-        for code in self.SNIPPETS:
-            with self.subTest(code=code):
-                via_rust = Backend.compile_to_circuit(parse_statements(code))
-                via_lark = Backend.compile_to_circuit(self._lark_nodes(code))
-                self.assertEqual(
-                    [(str(c.op.type), [str(q) for q in c.qubits], [str(b) for b in c.bits]) for c in via_rust.get_commands()],
-                    [(str(c.op.type), [str(q) for q in c.qubits], [str(b) for b in c.bits]) for c in via_lark.get_commands()],
-                )
-
-    def test_rust_parse_error_is_spinach_error(self):
-        if _rust_parse is None:
-            self.skipTest("spinach-parser (Rust) not installed")
-        with self.assertRaises(SpinachError):
-            parse_statements("tom -> H X\n")
+        nodes = parse_statements("bell : H | CX(1)\n0 -> bell | bell <-\n")
+        self.assertEqual([p.name for p in nodes[1].instruction.parts], ["bell", "bell"])
+        self.assertEqual(nodes[1].instruction.parts[1].rev, True)
 
 
 if __name__ == "__main__":

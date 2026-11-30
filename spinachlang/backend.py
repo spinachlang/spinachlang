@@ -1,5 +1,7 @@
 """backend of spinach"""
+# pylint: disable=too-many-lines
 import json
+from collections import ChainMap
 import os
 import tempfile
 from typing import Callable, Optional, Union
@@ -7,6 +9,8 @@ from pytket import Circuit, Qubit, Bit
 from pytket.qasm import circuit_to_qasm_str
 from pytket.qasm.qasm import QASMUnsupportedError
 from .errors import SpinachError
+from .importer import ModuleNamespace, from_import_module, import_module
+from .spinach_types import Export, FromImport, Import
 from .spinach_types import (
     GateCall,
     GatePipeByName,
@@ -608,6 +612,7 @@ class Backend:
         """Resolve a gate argument to a Qubit and ensure it exists in the circuit."""
         match arg:
             case Qubit():
+                Backend.__ensure_qubit(c, arg)
                 return arg
             case bool():
                 raise SpinachError(f"expected a qubit (index or qubit name), got {arg!r}")
@@ -663,6 +668,39 @@ class Backend:
             return GateCall(name=name, args=[-part.args[0], -part.args[2], -part.args[1]])
         raise SpinachError(f"no adjoint is defined for gate {name!r}")
 
+    @staticmethod
+    def __lookup_scoped(index: dict, ref: str):
+        """Resolve a (possibly dotted, module.attr) reference.
+
+        Returns (value, scope): scope is the index to use for names appearing
+        inside the resolved value — a ChainMap of the module's members over
+        the current index when the value comes from a module, else the index.
+        """
+        if "." not in ref:
+            return (index[ref] if ref in index else None), index
+        head, rest = ref.split(".", 1)
+        if head not in index:
+            return None, index
+        module = index[head]
+        if not isinstance(module, ModuleNamespace):
+            raise SpinachError(f"{head!r} is not a module, so {ref!r} cannot be resolved")
+        try:
+            value = module.resolve(rest)
+        except SpinachError:
+            return None, index
+        scope = ChainMap(module.members, index) if isinstance(module, ModuleNamespace) else index
+        if ref.count(".") > 0 and rest.count(".") > 0:
+            head2 = rest.split(".", 1)[0]
+            sub = module.members.get(head2)
+            if isinstance(sub, ModuleNamespace):
+                scope = ChainMap(sub.members, ChainMap(module.members, index))
+        return value, scope
+
+    @staticmethod
+    def __lookup(index: dict, ref: str):
+        """Resolve a (possibly dotted, module.attr) name reference to its value."""
+        return Backend.__lookup_scoped(index, ref)[0]
+
     # ── Pipeline execution engine ──
     @staticmethod
     def __execute_pipeline_for_targets(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -685,9 +723,9 @@ class Backend:
         def _resolve_arg(x, gate_name):
             if not isinstance(x, str):
                 return x
-            if x not in index:
+            value = Backend.__lookup(index, x)
+            if value is None:
                 raise SpinachError(f"unknown name {x!r} in the arguments of gate {gate_name!r}")
-            value = index[x]
             if isinstance(value, list) or (isinstance(value, GatePipeline) and gate_name != "CIRCBOX"):
                 raise SpinachError(
                     f"name {x!r} is not a qubit, bit or number, so it cannot be an argument of {gate_name!r}"
@@ -698,13 +736,15 @@ class Backend:
             if isinstance(part, GatePipeByName):
                 if part.name in seen:
                     raise SpinachError(f"cyclic instruction reference: {part.name!r} refers to itself")
-                sub = index.get(part.name)
+                sub, scope = Backend.__lookup_scoped(index, part.name)
                 if not isinstance(sub, GatePipeline):
                     raise SpinachError(
                         f"unknown instruction {part.name!r} — declare it first with '<name> : <pipeline>'"
                     )
+                if sub.scope is not None:
+                    scope = ChainMap(sub.scope, scope)
                 Backend.__execute_pipeline_for_targets(
-                    targets, sub, c, index, cond,
+                    targets, sub, c, scope, cond,
                     seen=seen | {part.name},
                     dagger=dagger != part.rev,
                 )
@@ -753,7 +793,7 @@ class Backend:
             else [raw_target]
         )
 
-        def _resolve(raw) -> list:
+        def _resolve(raw, scope) -> list:
             match raw:
                 case Qubit() | Bit():
                     return [raw]
@@ -764,21 +804,22 @@ class Backend:
                         raise SpinachError(f"qubit index must be non-negative, got {raw}")
                     return [Qubit(Backend.DEFAULT_QUBIT_REGISTER, raw)]
                 case str():
-                    if raw not in index:
+                    value, inner = Backend.__lookup_scoped(scope, raw)
+                    if value is None:
                         raise SpinachError(
                             f"unknown name {raw!r} — declare it first "
-                            "('<name> : q <i>', '<name> : b <i>' or '<name> : [...]')"
+                            "('<name> : q <i>', '<name> : b <i>' or '<name> : [...]'), "
+                            "or import it ('import m' / 'from m import ...')"
                         )
-                    value = index[raw]
                     if isinstance(value, list):
-                        return [t for item in value for t in _resolve(item)]
+                        return [t for item in value for t in _resolve(item, inner)]
                     if isinstance(value, GatePipeline):
                         raise SpinachError(f"{raw!r} is an instruction, not a qubit or bit target")
                     return [value]
                 case _:
                     raise SpinachError(f"unsupported target type: {type(raw).__name__}")
 
-        return [t for raw in raws for t in _resolve(raw)]
+        return [t for raw in raws for t in _resolve(raw, index)]
 
     @staticmethod
     def __handle_action(action: Action, c: Circuit, index: dict):
@@ -786,7 +827,7 @@ class Backend:
         targets = Backend.__resolve_targets(action.target, c, index)
         pipeline = action.instruction
         if isinstance(pipeline, str):
-            pipeline = index.get(pipeline)
+            pipeline = Backend.__lookup(index, pipeline)
         if not isinstance(pipeline, GatePipeline):
             raise SpinachError(f"pipeline is not a GatePipeline (got {type(pipeline).__name__})")
         count = action.count if action.count is not None else 1
@@ -798,7 +839,7 @@ class Backend:
     @staticmethod
     def __handle_conditional_action(action: ConditionalAction, c: Circuit, index: dict):
         """Handle a classically conditioned action (if / if-else)."""
-        condition_bit = index.get(action.condition_bit)
+        condition_bit = Backend.__lookup(index, action.condition_bit)
         if condition_bit is None:
             raise SpinachError(
                 f"unknown classical bit {action.condition_bit!r} used as condition. "
@@ -832,16 +873,18 @@ class Backend:
         index[name] = value
 
     @staticmethod
-    def compile_to_circuit(ast_nodes):
+    def compile_to_circuit(ast_nodes, base_dir="."):
         """Generate a tket circuit from ast nodes.
 
-        Declarations are collected first — so a pipeline may reference an
-        instruction declared later, and duplicate names are rejected — then
-        actions run in source order. Declared qubits/bits are added to the
-        circuit immediately, so the `*` wildcard covers every declared qubit.
+        Declarations and imports are collected first — so a pipeline may
+        reference an instruction declared later, and duplicate names are
+        rejected — then actions run in source order. Declared qubits/bits are
+        added to the circuit immediately, so the `*` wildcard covers every
+        declared qubit. `base_dir` is the directory used to resolve imports.
         """
         c = Circuit()
         index: dict = {}
+        cache: dict = {}
 
         def _declare(node) -> None:
             match node:
@@ -855,6 +898,16 @@ class Backend:
                     Backend.__register(index, name, list(items))
                 case InstructionDeclaration(name=name, pipeline=pipeline):
                     Backend.__register(index, name, pipeline)
+                case Import():
+                    top = import_module(node, base_dir, cache, [])
+                    Backend.__register(index, node.alias or node.module.split(".")[0], top)
+                case FromImport():
+                    from_import_module(
+                        node, base_dir, cache, [],
+                        lambda name, value: Backend.__register(index, name, value),
+                    )
+                case Export():
+                    pass
 
         def _execute(node) -> None:
             match node:

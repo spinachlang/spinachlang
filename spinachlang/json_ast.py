@@ -9,6 +9,9 @@ from .spinach_types import (
     Action,
     BitDeclaration,
     ConditionalAction,
+    Export,
+    FromImport,
+    Import,
     GateCall,
     GatePipeByName,
     GatePipeline,
@@ -100,6 +103,18 @@ def build(payload: list) -> list:
                     ),
                 )
             )
+        elif kind == "import":
+            nodes.append(Import(module=stmt["module"], alias=stmt["alias"]))
+        elif kind == "from_import":
+            nodes.append(
+                FromImport(
+                    module=stmt["module"],
+                    items=[tuple(item) for item in stmt["items"]],
+                    star=stmt["star"],
+                )
+            )
+        elif kind == "export":
+            nodes.append(Export(names=list(stmt["names"]), star=stmt["star"]))
         else:
             raise SpinachError(f"unknown statement type {kind!r} from parser")
     return nodes

@@ -8,15 +8,15 @@ class Spinach:
     """The spinach language"""
 
     @staticmethod
-    def create_circuit(code: str):
-        """generate a tket circuit from spinach code"""
-        return Backend.compile_to_circuit(parse_statements(code))
+    def create_circuit(code: str, base_dir: str = "."):
+        """generate a tket circuit from spinach code; base_dir resolves imports"""
+        return Backend.compile_to_circuit(parse_statements(code), base_dir=base_dir)
 
     # ── String output (CLI / file) ─────────────────────────────────────────
 
     @staticmethod
-    def compile(code: str, language: str) -> str:
-        """translate spinach code to other languages"""
+    def compile(code: str, language: str, base_dir: str = ".") -> str:
+        """translate spinach code to other languages; base_dir resolves imports"""
         dispatch = {
             "qasm":   Backend.compile_to_openqasm,
             "json":   Backend.compile_to_json,
@@ -31,7 +31,7 @@ class Spinach:
                 f"Unknown target language {language!r}. "
                 f"Valid options: {', '.join(sorted(dispatch))}"
             )
-        return dispatch[language](Spinach.create_circuit(code=code))
+        return dispatch[language](Spinach.create_circuit(code=code, base_dir=base_dir))
 
     # ── Native object output (library / simulation) ────────────────────────
 

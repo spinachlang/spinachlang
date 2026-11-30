@@ -31,11 +31,10 @@ uv pip install spinachlang
 spinachlang --help
 ```
 
-Cirq, Qiskit, Braket and QIR outputs are included by default. The optional extras are:
+The parser is Rust ([spinach-parser](https://github.com/spinachlang/spinach-parser), a core dependency). Cirq, Qiskit, Braket and QIR outputs are also included by default. The only optional extra is:
 
 ```bash
 uv pip install "spinachlang[pyquil]"   # Quil output (Python <=3.12 only)
-uv pip install "spinachlang[rust]"     # fast Rust parser (falls back to Lark if absent)
 ```
 
 ### NixOS
@@ -128,6 +127,28 @@ On **NixOS**, run tests from inside `nix-shell`:
 
 ```bash
 nix-shell --run '.venv/bin/pytest tests/ -v'
+```
+
+---
+
+## Imports
+
+Files can import each other Python-style — see [the docs](https://spinachlang.github.io/spinachsite/docs/imports):
+
+```spinach
+# gates.sph (library)
+export : [pair, qa, qb]
+qa : q 0
+qb : q 1
+pair : H | FCX(qb)
+```
+
+```spinach
+# main.sph
+import gates
+from gates import qa
+qa -> gates.pair
+* -> M
 ```
 
 ---

@@ -13,12 +13,11 @@ import logging
 from importlib.metadata import PackageNotFoundError, version as _pkg_version
 from typing import Optional
 
-from lark import UnexpectedCharacters, UnexpectedEOF, UnexpectedToken
 from lsprotocol import types
 from pygls.lsp.server import LanguageServer
 
 from .errors import SpinachError
-from .parser import Parser
+from .parser import check_syntax
 from .spinach import Spinach
 
 # ---------------------------------------------------------------------------
@@ -122,65 +121,12 @@ server = LanguageServer(
 # ---------------------------------------------------------------------------
 
 def _diagnostics_for(source: str) -> list[types.Diagnostic]:  # pylint: disable=too-many-return-statements
-    """Parse *source* with the Spinach frontend and return LSP diagnostics.
-
-    Parameters
-    ----------
-    source:
-        Full text of the .sph document.
-
-    Returns
-    -------
-    list[types.Diagnostic]
-        Empty when the source is syntactically valid; one or more error
-        diagnostics otherwise.
-    """
-    try:
-        Parser.get_tree(source)
-    except UnexpectedCharacters as exc:
-        line = max(0, exc.line - 1)
-        col = max(0, exc.column - 1)
-        lines = source.splitlines()
-        char = lines[line][col] if line < len(lines) and col < len(lines[line]) else ""
-        msg = f"Unexpected character '{char}'"
-        if exc.allowed:
-            msg += f". Expected one of: {', '.join(sorted(exc.allowed))}"
-        return [_make_diagnostic(msg, line, col, col + 1)]
-
-    except UnexpectedToken as exc:
-        line = max(0, exc.line - 1)
-        col = max(0, exc.column - 1)
-        token = exc.token
-        token_str = str(token)
-        msg = f"Unexpected token '{token_str}'"
-        if exc.expected:
-            msg += f". Expected one of: {', '.join(sorted(exc.expected))}"
-
-        # Prefer token position metadata to compute the diagnostic range.
-        if hasattr(token, "end_column") and getattr(token, "end_column") is not None:
-            # Lark columns are 1-based; convert to 0-based exclusive end index.
-            end_col = max(0, token.end_column - 1)
-        else:
-            # Fallback: use the length of the token's raw value if available,
-            # otherwise the string representation.
-            token_text = getattr(token, "value", token_str)
-            end_col = col + len(token_text)
-
-        return [_make_diagnostic(msg, line, col, end_col)]
-
-    except UnexpectedEOF as exc:
-        lines = source.splitlines()
-        last_line = max(0, len(lines) - 1)
-        last_col = len(lines[last_line]) if lines else 0
-        msg = "Unexpected end of file"
-        if exc.expected:
-            msg += f". Expected one of: {', '.join(sorted(exc.expected))}"
-        return [_make_diagnostic(msg, last_line, last_col, last_col)]
-
-    except Exception:  # pylint: disable=broad-except
-        logger.exception("Unexpected internal error during parsing")
-        return [_make_diagnostic("Internal parser error; see server logs for details.", 0, 0, 0)]
-
+    """Return LSP diagnostics for *source*: syntax errors with positions, then
+    semantic errors (unknown names/gates, bad imports) from a full compile."""
+    syntax_error = check_syntax(source)
+    if syntax_error is not None:
+        line, col, message = syntax_error
+        return [_make_diagnostic(message, line, col, col + 1)]
     try:
         Spinach.create_circuit(source)
     except SpinachError as exc:

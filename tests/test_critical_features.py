@@ -9,8 +9,7 @@ from pytket import Qubit, Bit
 from pytket.circuit import OpType
 
 from spinachlang.spinach import Spinach
-from spinachlang.parser import Parser
-from spinachlang.ast_builder import AstBuilder
+from spinachlang.parser import parse_statements
 from spinachlang.backend import Backend
 from spinachlang.spinach_types import (
     BitDeclaration,
@@ -29,22 +28,8 @@ class TestBitDeclaration(unittest.TestCase):
     """bit_declaration is now reachable from the declaration rule."""
 
     def test_bit_declaration_parses(self):
-        """'result : b 0' must produce a bit_declaration tree node."""
-        tree = Parser.get_tree("result : b 0")
-        decl = tree.children[0].children[0]           # statement → declaration
-        self.assertEqual(decl.data, "declaration")
-        bit_node = decl.children[0]
-        self.assertEqual(bit_node.data, "bit_declaration")
-        # "result : b 0" → children = [name, None (no register), number]
-        self.assertEqual(str(bit_node.children[0]), "result")
-        self.assertIsNone(bit_node.children[1])
-        self.assertEqual(str(bit_node.children[2]), "0")
-
-    def test_bit_declaration_builds_ast(self):
-        """AstBuilder must produce a BitDeclaration from source."""
-        nodes = AstBuilder().transform(Parser.get_tree("result : b 0"))
-        self.assertEqual(len(nodes), 1)
-        node = nodes[0]
+        """'result : b 0' must produce a BitDeclaration AST node."""
+        (node,) = parse_statements("result : b 0")
         self.assertIsInstance(node, BitDeclaration)
         self.assertEqual(node.name, "result")
         self.assertEqual(node.bit, Bit("c", 0))
@@ -169,17 +154,16 @@ class TestConditionalActionParser(unittest.TestCase):
     """Full parse → AST → circuit round-trip for conditional syntax."""
 
     def test_if_only_parses(self):
-        """'q0 -> X if b0' must parse into a conditional_action tree node."""
-        tree = Parser.get_tree("q0 : q 0\nb0 : b 0\nq0 -> X if b0")
-        # third statement is the conditional action
-        stmt = tree.children[2].children[0]
-        self.assertEqual(stmt.data, "conditional_action")
+        """'q0 -> X if b0' must parse into a ConditionalAction node."""
+        (cond,) = parse_statements("q0 -> X if b0")
+        self.assertIsInstance(cond, ConditionalAction)
+        self.assertEqual(cond.condition_bit, "b0")
+        self.assertIsNone(cond.else_pipeline)
 
     def test_if_else_parses(self):
-        """'q0 -> X if b0 else Z' must parse into a conditional_action tree node."""
-        tree = Parser.get_tree("q0 : q 0\nb0 : b 0\nq0 -> X if b0 else Z")
-        stmt = tree.children[2].children[0]
-        self.assertEqual(stmt.data, "conditional_action")
+        """'q0 -> X if b0 else Z' must parse into a ConditionalAction node."""
+        (cond,) = parse_statements("q0 -> X if b0 else Z")
+        self.assertEqual([p.name for p in cond.else_pipeline.parts], ["Z"])
 
     def test_if_only_compiles(self):
         """Full source with if-only conditional must produce a Conditional command."""

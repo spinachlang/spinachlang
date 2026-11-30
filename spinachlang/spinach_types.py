@@ -1,6 +1,6 @@
 """ "types used to describe the language structure"""
 
-from typing import List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from pydantic import BaseModel, Field
 from pytket import Qubit, Bit
 
@@ -56,6 +56,7 @@ class GatePipeline(BaseModel):
     """The representation of a pipeline"""
 
     parts: List[Union[GateCall, GatePipeByName]]
+    scope: Optional[Dict[str, Any]] = None
 
 
 class InstructionDeclaration(BaseModel):
@@ -71,6 +72,28 @@ class Action(BaseModel):
     target: Union[str, int, list]
     count: Optional[int] = None
     instruction: Union[GatePipeline, str]
+
+
+class Import(BaseModel):
+    """import a.b.c [as name] — binds a module namespace"""
+
+    module: str
+    alias: Optional[str] = None
+
+
+class FromImport(BaseModel):
+    """from a.b import x [as y], z  /  from a.b import * — binds exported names directly"""
+
+    module: str
+    items: List[Tuple[str, Optional[str]]] = Field(default_factory=list)
+    star: bool = False
+
+
+class Export(BaseModel):
+    """export : [name, ...]  /  export : * — the public names of a library file"""
+
+    names: List[str] = Field(default_factory=list)
+    star: bool = False
 
 
 class ConditionalAction(BaseModel):

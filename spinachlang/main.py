@@ -3,8 +3,6 @@
 import sys
 import argparse
 import pathlib
-from lark.exceptions import UnexpectedInput
-from lark.exceptions import VisitError
 
 from .errors import SpinachError
 from .exit_code import ExitCode
@@ -79,12 +77,14 @@ def main() -> None:
         sys.stderr.write(f"[System Error] Failed to read file: {e}\n")
         sys.exit(ExitCode.READ_ERROR)
 
+    base_dir = (
+        pathlib.Path.cwd()
+        if args.source == "-"
+        else pathlib.Path(args.source).resolve().parent
+    )
     try:
-        compiled = Spinach.compile(code=code, language=args.language)
-    except UnexpectedInput as e:
-        sys.stderr.write(f"[Syntax Error] {str(e).splitlines()[0]}\n")
-        sys.exit(ExitCode.INVALID_INPUT)
-    except (SpinachError, VisitError, ValueError, KeyError) as e:
+        compiled = Spinach.compile(code=code, language=args.language, base_dir=str(base_dir))
+    except (SpinachError, ValueError, KeyError) as e:
         sys.stderr.write(f"[Compile Error] {e}\n")
         sys.exit(ExitCode.INVALID_INPUT)
 

@@ -7,8 +7,7 @@ SpinachLang is a quantum programming language compiler with a strict 5-stage pip
 ```
 .sph source
   → parse_statements()                         [spinachlang/parser.py]
-      Rust parser (spinach_parser, if installed) → JSON → json_ast.build()
-      otherwise Lark LALR (grammar.lark) → AstBuilder (Lark Transformer)
+      Rust parser (spinach_parser, hard dependency) → JSON → json_ast.build()
   → list[Pydantic AST nodes]                  [spinachlang/spinach_types.py]
   → Backend.compile_to_circuit()               [spinachlang/backend.py]
   → pytket.Circuit
@@ -79,7 +78,7 @@ Always use `Backend.DEFAULT_QUBIT_REGISTER = "q"` and `DEFAULT_BIT_REGISTER = "c
 # Install for development
 uv venv && source .venv/bin/activate
 uv pip install .                        # core
-uv pip install ".[pyquil,rust]"        # optional: Quil output, Rust parser
+uv pip install ".[pyquil]"             # optional: Quil output (Python <=3.12 only)
 
 # Run the compiler
 spinachlang -l qasm path/to/file.sph
@@ -104,11 +103,14 @@ twine check dist/*
 
 ## Key Patterns & Conventions
 
-### Parser selection
-`parse_statements()` in `parser.py` prefers the Rust parser (`spinach_parser.parse`, JSON output built into AST nodes by `json_ast.build`) and falls back to Lark. The Lark parser (`Parser.get_tree`, `_build_parser` with `@lru_cache(maxsize=1)`) is kept for syntax-error positions in the LSP. Do not call `Lark(...)` anywhere else.
+### Rust parser (the only parser)
+`parse_statements()` in `parser.py` calls `spinach_parser.parse` (JSON → AST nodes via `json_ast.build`); `check_syntax()` wraps `spinach_parser.try_parse` for LSP diagnostics with line/col. The grammar lives in the spinach-parser repo (LALRPOP + hand-written contextual lexer).
 
 ### Pydantic models with PyTKET types
 All AST node models in `spinach_types.py` use `class Config: arbitrary_types_allowed = True` because `Qubit` and `Bit` are C++ extension types Pydantic cannot introspect normally.
+
+### Imports (Python-style)
+`import a.b [as x]`, `from a.b import x [as y], ...` / `*`, and `export : [...]` / `export : *` in library files. Resolved by `importer.py` (file dir → cwd → `SPINACH_PATH`; `a/b/c.sph` or `a/b/c/__init__.sph`; cached per compilation; cycles rejected). Imported files contribute declarations only — their actions never run. Dotted refs (`m.thing`) resolve through `ModuleNamespace` in `Backend.__lookup_scoped`; pipelines imported via `from` carry their module scope on `GatePipeline.scope` so their inner names resolve in the module. `compile_to_circuit(ast_nodes, base_dir=".")`; the CLI passes the source file's directory.
 
 ### Two-pass AST processing
 `Backend.compile_to_circuit()` first registers all declarations into `index` (a flat `dict[str, Qubit | Bit | GatePipeline | list]` — the symbol table; duplicates are rejected and declared qubits/bits are added to the circuit immediately), then executes actions in source order with `match/case`.
@@ -144,8 +146,9 @@ Tests in `test_compiler.py` build AST nodes directly — useful for isolating ba
 
 | Path | Purpose |
 |------|---------|
-| `spinachlang/grammar.lark` | Lark grammar (fallback parser / LSP positions) |
+| `spinachlang/parser.py` | `parse_statements` / `check_syntax` over the Rust parser |
 | `spinachlang/json_ast.py` | JSON (from the Rust parser) → AST nodes |
+| `spinachlang/importer.py` | module resolution, `SPINACH_PATH`, caches, export lists |
 | `spinachlang/errors.py` | `SpinachError` — user-facing compile errors |
 | `spinachlang/spinach_types.py` | All AST node Pydantic models |
 | `spinachlang/backend.py` | Gate dispatch tables + circuit builder |
