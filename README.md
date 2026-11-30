@@ -138,7 +138,8 @@ Spinach also has higher-level building blocks: **parameterized pipelines** and
 `--set theta=0.5`), **quantum control** (`q 2 -> X ~ q 1`), rich **classical
 conditions** (`q 2 -> X if bits == 3`, `and`/`or`/`not`), **basis measurement**
 (`MX` / `MY` / `MZ`), **state preparation** (`qs -> PREP([0.5, 0.5, 0.5, 0.5])`),
-and a bundled **stdlib** (`from bell import bell`). CLI also supports
+and a bundled **stdlib** (`from bell import bell`, `from adder import adder2`,
+`from compare import lt2`, ...). CLI also supports
 `--max-qubits N` / `--max-depth N`.
 
 Files can import each other Python-style — see [the docs](https://spinachlang.github.io/spinachsite/docs/imports):

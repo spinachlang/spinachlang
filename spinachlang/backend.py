@@ -551,8 +551,8 @@ class Backend:
     @staticmethod
     def __handle_prep(c: Circuit, targets: list, args: list, cond: Optional[dict] = None):
         """PREP([a0, ..., a_{2^n - 1}]) -> qubits — prepare a state from amplitudes.
-        Amplitudes are auto-normalized; the first target qubit is the least
-        significant bit of the amplitude index."""
+        Amplitudes are auto-normalized; the first target qubit is the MOST
+        significant bit of the amplitude index (matching pytket statevector order)."""
         if cond:
             raise SpinachError("PREP cannot be used inside a conditional (if/else) branch.")
         if len(args) != 1 or not isinstance(args[0], list):
@@ -735,10 +735,51 @@ class Backend:
     _NON_REVERSIBLE = frozenset({
         "M", "MEASURE", "MX", "MY", "MZ", "RESET", "R", "SET", "AND", "OR", "XOR", "COPY", "CIRCBOX",
     })
-    _ONE_QUBIT_RETARGET = frozenset({
-        "X", "N", "Y", "Z", "H", "S", "ST", "T", "TT", "SX", "SXDG", "V", "VDG",
-    })
+    # gate signatures for the explicit full-argument form G(a1, ..., ak):
+    # name -> (n_angle_args, n_qubit_args, flipped). With all qubit args given,
+    # the last qubit arg is the target (first for flipped F-gates) and the
+    # remaining args feed the handler as usual. Otherwise the action target
+    # is used (legacy form). Gates not listed here never use the full form.
+    _GATE_SIG = {
+        **{g: (0, 1, False) for g in ("X", "N", "Y", "Z", "H", "S", "ST", "T", "TT", "SX", "SXDG", "V", "VDG")},
+        "RX": (1, 1, False), "RY": (1, 1, False), "RZ": (1, 1, False), "U1": (1, 1, False),
+        "U2": (2, 1, False), "U3": (3, 1, False), "TK1": (3, 1, False),
+        "PX": (2, 1, False), "PHASEDX": (2, 1, False),
+        **{g: (0, 2, False) for g in ("CX", "CNOT", "CY", "CZ", "CH", "SWAP", "ECR", "ISWAPMAX", "ZZMAX")},
+        **{g: (0, 2, True) for g in ("FCX", "FCNOT", "FCY", "FCZ", "FCH")},
+        "CU1": (1, 2, False), "CRX": (1, 2, False), "CRY": (1, 2, False), "CRZ": (1, 2, False),
+        "ISWAP": (1, 2, False), "ZZPH": (1, 2, False), "XXPH": (1, 2, False), "YYPH": (1, 2, False),
+        "FSIM": (2, 2, False), "PHISWAP": (2, 2, False), "TK2": (3, 2, False),
+        "CCX": (0, 3, False), "TOFFOLI": (0, 3, False), "CSWAP": (0, 3, False), "FREDKIN": (0, 3, False),
+        "XXP3": (1, 3, False),
+    }
     _SYMBOLS_KEY = "__symbols__"
+
+    @staticmethod
+    def _full_form(name, number_args):
+        """Resolve the explicit-qubits form (CX(a, b), H(b), CCX(a, b, c), ...):
+        the last qubit argument is the target (the first for flipped gates).
+        Returns (target_qubits, remaining_args), or None when the form does not apply."""
+        sig = Backend._GATE_SIG.get(name)
+        if sig is None:
+            return None
+        n_ang, n_q, flip = sig
+        qubit_args = number_args[n_ang:]
+
+        def qubit_like(a):
+            return isinstance(a, Qubit) or (
+                isinstance(a, int) and not isinstance(a, bool) and a >= 0
+            )
+
+        if len(number_args) == n_ang + n_q and all(map(qubit_like, qubit_args)):
+            qubits = [
+                a if isinstance(a, Qubit) else Qubit(Backend.DEFAULT_QUBIT_REGISTER, a)
+                for a in qubit_args
+            ]
+            if flip:
+                return [qubits[0]], number_args[:n_ang] + qubits[1:]
+            return [qubits[-1]], number_args[:n_ang] + qubits[:-1]
+        return None
 
     @staticmethod
     def __adjoint_gate_call(part: GateCall) -> GateCall:
@@ -904,13 +945,9 @@ class Backend:
             if dagger:
                 part = Backend.__adjoint_gate_call(part)
             number_args = [_resolve_arg(x, part.name) for x in part.args]
-            if part.name in Backend._ONE_QUBIT_RETARGET and len(number_args) == 1:
-                # inside a parameterized pipeline, H(b) applies H to the parameter qubit b
-                a0 = number_args[0]
-                if isinstance(a0, Qubit):
-                    qubit_targets = [a0]
-                elif isinstance(a0, int) and not isinstance(a0, bool) and a0 >= 0:
-                    qubit_targets = [Qubit(Backend.DEFAULT_QUBIT_REGISTER, a0)]
+            full_form = Backend._full_form(part.name, number_args)
+            if full_form is not None:
+                qubit_targets, number_args = full_form
             # pre-flight lookup (raises before any circuit mutation)
             qubit_fn = Backend.__qubit_dispatch.get(part.name) if qubit_targets else None
             bit_fn = Backend.__bit_dispatch.get(part.name) if bit_targets else None
