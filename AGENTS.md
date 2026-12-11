@@ -7,7 +7,7 @@ SpinachLang is a quantum programming language compiler with a strict 5-stage pip
 ```
 .sph source
   → parse_statements()                         [spinachlang/parser.py]
-      Rust parser (spinach_parser, hard dependency) → JSON → json_ast.build()
+      Rust parser (spinach_parser, vendored in spinach-parser/) → JSON → json_ast.build()
   → list[Pydantic AST nodes]                  [spinachlang/spinach_types.py]
   → Backend.compile_to_circuit()               [spinachlang/backend.py]
   → pytket.Circuit
@@ -104,7 +104,7 @@ twine check dist/*
 ## Key Patterns & Conventions
 
 ### Rust parser (the only parser)
-`parse_statements()` in `parser.py` calls `spinach_parser.parse` (JSON → AST nodes via `json_ast.build`); `check_syntax()` wraps `spinach_parser.try_parse` for LSP diagnostics with line/col. The grammar lives in the spinach-parser repo (LALRPOP + hand-written contextual lexer). Since spinach-parser 0.3.1, declaration/import statements carry a `span: [start, end]` byte-offset field (models in `spinach_types.py`), which `lsp.py` converts to line/col for go-to-definition, references, rename and the outline. `lsp.py` also resolves modules via `importer.resolve_module`/`search_roots` (definition into module files, module completion) and positions semantic diagnostics at the quoted name in the error. Editor extensions live in the spinachlang-lsp repo (VS Code + Neovim + others).
+`parse_statements()` in `parser.py` calls `spinach_parser.parse` (JSON → AST nodes via `json_ast.build`); `check_syntax()` wraps `spinach_parser.try_parse` for LSP diagnostics with line/col. The grammar is vendored in this repo at `spinach-parser/` (LALRPOP + hand-written contextual lexer), installed from the local path — no external parser package. Declaration/import statements carry a `span: [start, end]` byte-offset field (models in `spinach_types.py`), which `lsp.py` converts to line/col for go-to-definition, references, rename and the outline. `lsp.py` also resolves modules via `importer.resolve_module`/`search_roots` (definition into module files, module completion) and positions semantic diagnostics at the quoted name in the error. Editor extensions live in the spinachlang-lsp repo (VS Code + Neovim + others).
 
 ### Pydantic models with PyTKET types
 All AST node models in `spinach_types.py` use `class Config: arbitrary_types_allowed = True` because `Qubit` and `Bit` are C++ extension types Pydantic cannot introspect normally.

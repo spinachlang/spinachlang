@@ -8,7 +8,6 @@ license = { text = "MIT" }
 authors = [{ name = "Cedrick Gauthier", email = "spinachlang@proton.me" }]
 
 dependencies = [
-  "spinach-parser>=0.3.1",
   "pytket==2.15.0",
   "pydantic==2.11.7",
   "pytket-cirq==0.40.0",

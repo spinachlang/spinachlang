@@ -17,24 +17,29 @@ Its goal is to provide a dedicated language that can simulate and compile code f
 
 ### Standard (Linux / macOS / Windows)
 
-Requires **Python 3.10+** and [`uv`](https://docs.astral.sh/uv/).
+Requires **Python 3.10+**, [`uv`](https://docs.astral.sh/uv/), and a Rust toolchain (the parser is compiled from source).
 
 ```bash
-# 1. Create and activate a virtual environment
+# 1. Clone the repository
+git clone https://github.com/spinachlang/spinachlang.git
+cd spinachlang
+
+# 2. Create and activate a virtual environment
 uv venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 
-# 2. Install the package
-uv pip install spinachlang
+# 3. Install the vendored Rust parser, then the package
+uv pip install ./spinach-parser
+uv pip install -e .
 
-# 3. Verify
+# 4. Verify
 spinachlang --help
 ```
 
-The parser is Rust (vendored in this repo at [`spinach-parser/`](spinach-parser/), a core dependency). Cirq, Qiskit, Braket and QIR outputs are also included by default. The only optional extra is:
+The parser is Rust, vendored in this repo at [`spinach-parser/`](spinach-parser/) and built from source during installation — there is no external parser package. Cirq, Qiskit, Braket and QIR outputs are also included by default. The only optional extra is:
 
 ```bash
-uv pip install "spinachlang[pyquil]"   # Quil output (Python <=3.12 only)
+uv pip install -e ".[pyquil]"   # Quil output (Python <=3.12 only)
 ```
 
 ### NixOS
