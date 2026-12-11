@@ -31,7 +31,7 @@ uv pip install spinachlang
 spinachlang --help
 ```
 
-The parser is Rust ([spinach-parser](https://github.com/spinachlang/spinach-parser), a core dependency). Cirq, Qiskit, Braket and QIR outputs are also included by default. The only optional extra is:
+The parser is Rust (vendored in this repo at [`spinach-parser/`](spinach-parser/), a core dependency). Cirq, Qiskit, Braket and QIR outputs are also included by default. The only optional extra is:
 
 ```bash
 uv pip install "spinachlang[pyquil]"   # Quil output (Python <=3.12 only)

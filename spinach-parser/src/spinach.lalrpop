@@ -1,0 +1,236 @@
+use crate::ast::*;
+use crate::lexer::Tok;
+
+grammar<'input>;
+
+extern {
+    type Location = usize;
+    type Error = &'static str;
+
+    enum Tok<'input> {
+        "->" => Tok::Arrow,
+        "<-" => Tok::ReverseArrow,
+        ":" => Tok::Colon,
+        "|" => Tok::Pipe,
+        "[" => Tok::Lsqb,
+        "]" => Tok::Rsqb,
+        "," => Tok::Comma,
+        "(" => Tok::Lpar,
+        ")" => Tok::Rpar,
+        "*" => Tok::Star,
+        "~" => Tok::Tilde,
+        "==" => Tok::EqEq,
+        "!=" => Tok::NotEq,
+        "<=" => Tok::Le,
+        ">=" => Tok::Ge,
+        "<" => Tok::Lt,
+        ">" => Tok::Gt,
+        "import" => Tok::ImportKw,
+        "from" => Tok::FromKw,
+        "export" => Tok::ExportKw,
+        "as" => Tok::AsKw,
+        "\n" => Tok::Newline,
+        "q" => Tok::QKw,
+        "b" => Tok::BKw,
+        "if" => Tok::IfKw,
+        "else" => Tok::ElseKw,
+        "and" => Tok::AndKw,
+        "or" => Tok::OrKw,
+        "not" => Tok::NotKw,
+        r"[A-Z][A-Z0-9]*" => Tok::UpperName(<&'input str>),
+        r"[a-z][a-zA-Z0-9_]*" => Tok::Name(<&'input str>),
+        r"[a-z][a-zA-Z0-9_]*(\.[a-z][a-zA-Z0-9_]*)+" => Tok::Dotted(<&'input str>),
+        r"\d+(\.\d+)?" => Tok::Number(<&'input str>),
+    }
+}
+
+pub Start: Vec<Statement> = {
+    <_lead: "\n"*> <body: StartBody> => body,
+};
+
+StartBody: Vec<Statement> = {
+    => Vec::new(),
+    <mut v: StartBody> <s: Statement> <_nls: "\n"*> => { v.push(s); v },
+};
+
+Statement: Statement = {
+    Declaration => <>,
+    Conditional => <>,
+    Action => <>,
+    ImportStmt => <>,
+    ExportStmt => <>,
+};
+
+ImportStmt: Statement = {
+    "import" <ml: @L> <m: ModName> <mr: @R> => Statement::Import { module: m, alias: None, span: Some((ml, mr)) },
+    "import" <m: ModName> "as" <al: @L> <a: Name> <ar: @R> => Statement::Import { module: m, alias: Some(a), span: Some((al, ar)) },
+    "from" <ml: @L> <m: ModName> <mr: @R> "import" "*" => Statement::FromImport { module: m, items: Vec::new(), star: true, span: Some((ml, mr)) },
+    "from" <ml: @L> <m: ModName> <mr: @R> "import" <items: ImportItems> => Statement::FromImport { module: m, items, star: false, span: Some((ml, mr)) },
+};
+
+ModName: String = {
+    <n: Name> => n,
+    <d: DottedName> => d,
+};
+
+ImportItems: Vec<(String, Option<String>)> = {
+    <i: ImportItem> => vec![i],
+    <mut v: ImportItems> "," <i: ImportItem> => { v.push(i); v },
+};
+
+ImportItem: (String, Option<String>) = {
+    <n: Name> => (n, None),
+    <n: Name> "as" <a: Name> => (n, Some(a)),
+};
+
+ExportStmt: Statement = {
+    "export" ":" "*" => Statement::Export { names: Vec::new(), star: true },
+    "export" ":" <l: List> => Statement::Export { names: l.iter().map(|a| match a { Atom::Name(n) => n.clone(), _ => String::new() }).collect(), star: false },
+};
+
+Ref: String = {
+    <n: Name> => n,
+    <d: DottedName> => d,
+};
+
+DeclName: (String, Span) = {
+    <l: @L> <n: Name> <r: @R> => (n, (l, r)),
+};
+
+Declaration: Statement = {
+    <dn: DeclName> ":" "q" <reg: Name?> <idx: Number> => { let (name, span) = dn; Statement::QubitDecl { name, register: reg, index: idx, span: Some(span) } },
+    <dn: DeclName> ":" "b" <reg: Name?> <idx: Number> => { let (name, span) = dn; Statement::BitDecl { name, register: reg, index: idx, span: Some(span) } },
+    <dn: DeclName> ":" <idx: Number> => { let (name, span) = dn; Statement::QubitDecl { name, register: None, index: idx, span: Some(span) } },
+    <dn: DeclName> ":" <items: List> => { let (name, span) = dn; Statement::ListDecl { name, items, span: Some(span) } },
+    <dn: DeclName> "(" <params: Params> ")" ":" <p: GatePip> => { let (name, span) = dn; Statement::InstructionDecl { name, params, pipeline: p, span: Some(span) } },
+    <dn: DeclName> ":" <p: GatePip> => { let (name, span) = dn; Statement::InstructionDecl { name, params: Vec::new(), pipeline: p, span: Some(span) } },
+};
+
+Params: Vec<String> = {
+    <n: Name> => vec![n],
+    <mut v: Params> "," <n: Name> => { v.push(n); v },
+};
+
+Action: Statement = {
+    <t: Target> "->" <c: Number?> <p: GatePip> => Statement::Action { target: t, count: c, pipeline: p },
+};
+
+Conditional: Statement = {
+    <t: Target> "->" <p: GatePip> "if" <c: Cond> => Statement::Conditional { target: t, cond: c, if_pipeline: p, else_pipeline: None },
+    <t: Target> "->" <p: GatePip> "if" <c: Cond> "else" <p2: GatePip> => Statement::Conditional { target: t, cond: c, if_pipeline: p, else_pipeline: Some(p2) },
+};
+
+Cond: Cond = { OrCond };
+OrCond: Cond = {
+    <l: OrCond> "or" <r: AndCond> => Cond::Or { conds: vec![l, r] },
+    AndCond => <>,
+};
+AndCond: Cond = {
+    <l: AndCond> "and" <r: NotCond> => Cond::And { conds: vec![l, r] },
+    NotCond => <>,
+};
+NotCond: Cond = {
+    "not" <c: NotCond> => Cond::Not { cond: Box::new(c) },
+    CondAtom => <>,
+};
+CondAtom: Cond = {
+    "(" <c: Cond> ")" => c,
+    <r: Ref> <op: CmpOp> <n: Number> => Cond::Compare { name: r, op, value: n },
+    <r: Ref> => Cond::Bit { name: r },
+};
+CmpOp: String = {
+    "==" => "==".to_string(),
+    "!=" => "!=".to_string(),
+    "<=" => "<=".to_string(),
+    ">=" => ">=".to_string(),
+    "<" => "<".to_string(),
+    ">" => ">".to_string(),
+};
+
+
+
+Target: Target = {
+    "q" <i: Number> => Target::QubitRef("q".to_string(), i),
+    <d: DottedName> => Target::Dotted(d),
+    <n: Name> => Target::Name(n),
+    <n: Number> => Target::Num(n),
+    <l: List> => Target::List(l),
+    "*" => Target::Name("*".to_string()),
+};
+
+GatePip: Vec<Part> = {
+    <p: Part> => vec![p],
+    <mut v: GatePip> "|" <p: Part> => { v.push(p); v },
+};
+
+Part: Part = {
+    <p: PartBase> => p,
+    <p: PartBase> "~" <cs: Controls> => Part::Controlled { inner: Box::new(p), controls: cs },
+};
+
+PartBase: Part = {
+    PipeByName => <>,
+    Gate => <>,
+    Call => <>,
+    Group => <>,
+};
+
+Call: Part = {
+    <n: Ref> "(" <a: Args?> ")" => Part::Call { name: n, args: a.unwrap_or_default(), rev: false },
+    <n: Ref> "(" <a: Args?> ")" "<-" => Part::Call { name: n, args: a.unwrap_or_default(), rev: true },
+};
+
+Group: Part = {
+    "(" <p: GatePip> ")" => Part::Group { parts: p },
+};
+
+Controls: Vec<Atom> = {
+    <l: List> => l,
+    "q" <i: Number> => vec![Atom::QubitRef("q".to_string(), i)],
+    <d: DottedName> => vec![Atom::Dotted(d)],
+    <n: Name> => vec![Atom::Name(n)],
+    <n: Number> => vec![Atom::Num(n)],
+};
+
+PipeByName: Part = {
+    <r: Ref> => Part::Ref { name: r, rev: false },
+    <r: Ref> "<-" => Part::Ref { name: r, rev: true },
+};
+
+Gate: Part = {
+    <n: UpperName> => Part::Gate { name: n.to_string(), args: Vec::new() },
+    <n: UpperName> "(" <args: Args?> ")" => Part::Gate { name: n.to_string(), args: args.unwrap_or_default() },
+};
+
+Args: Vec<Atom> = {
+    <a: Atom> => vec![a],
+    <mut v: Args> "," <a: Atom> => { v.push(a); v },
+};
+
+Atom: Atom = {
+    "q" <i: Number> => Atom::QubitRef("q".to_string(), i),
+    <d: DottedName> => Atom::Dotted(d),
+    <n: Name> => Atom::Name(n),
+    <n: Number> => Atom::Num(n),
+    <l: List> => Atom::List(l),
+};
+
+List: Vec<Atom> = {
+    "[" <items: ListItems> "]" => items,
+};
+
+ListItems: Vec<Atom> = {
+    <a: Atom> => vec![a],
+    <mut v: ListItems> "," <a: Atom> => { v.push(a); v },
+};
+
+Name: String = <t: r"[a-z][a-zA-Z0-9_]*"> => t.to_string();
+UpperName: String = <t: r"[A-Z][A-Z0-9]*"> => t.to_string();
+DottedName: String = <t: r"[a-z][a-zA-Z0-9_]*(\.[a-z][a-zA-Z0-9_]*)+"> => t.to_string();
+Number: Num = <t: r"\d+(\.\d+)?"> => {
+    if t.contains('.') {
+        Num::Float(t.parse().unwrap())
+    } else {
+        Num::Int(t.parse().unwrap())
+    }
+};

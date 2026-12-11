@@ -1,0 +1,22 @@
+[build-system]
+requires = ["maturin>=1.0,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "spinach-parser"
+version = "0.3.1"
+description = "Fast Rust (LALRPOP) parser for the Spinach language, exposed to Python via pyo3"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Cedrick Gauthier", email = "spinachlang@proton.me" }]
+classifiers = [
+  "Programming Language :: Rust",
+  "Programming Language :: Python :: Implementation :: CPython",
+]
+
+[project.urls]
+Repository = "https://github.com/spinachlang/spinachlang/tree/main/spinach-parser"
+
+[tool.maturin]
+module-name = "spinach_parser"
+features = ["pyo3/extension-module"]
