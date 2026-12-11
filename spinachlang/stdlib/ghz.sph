@@ -1,0 +1,6 @@
+# 3-qubit GHZ state (star form): H on the target, CNOTs to a and b.
+# Usage:  from ghz import ghz3
+#         q0 -> ghz3(q1, q2)
+export : [ghz3]
+
+ghz3(self, a, b) : H | FCX(a) | FCX(b)

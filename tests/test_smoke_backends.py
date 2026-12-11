@@ -124,7 +124,7 @@ class TestSmokeBraket(unittest.TestCase):
         self.assertGreater(len(result), 0)
 
 
-@unittest.skipUnless(_installed("pytket.extensions.qir"), "pytket-qir not installed")
+@unittest.skipUnless(_installed("pytket.qir"), "pytket-qir not installed")
 class TestSmokeQir(unittest.TestCase):
     """Spinach.compile(code, 'qir') — requires pytket-qir.
 

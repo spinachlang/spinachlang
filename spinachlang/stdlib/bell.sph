@@ -1,0 +1,6 @@
+# Bell pair: H on the target qubit, then CNOT from target to `other`.
+# Usage:  from bell import bell
+#         alice -> bell(bob)
+export : [bell]
+
+bell(self, other) : H | FCX(other)

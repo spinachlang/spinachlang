@@ -17,24 +17,29 @@ Its goal is to provide a dedicated language that can simulate and compile code f
 
 ### Standard (Linux / macOS / Windows)
 
-Requires **Python 3.10+** and [`uv`](https://docs.astral.sh/uv/).
+Requires **Python 3.10+**, [`uv`](https://docs.astral.sh/uv/), and a Rust toolchain (the parser is compiled from source).
 
 ```bash
-# 1. Create and activate a virtual environment
+# 1. Clone the repository
+git clone https://github.com/spinachlang/spinachlang.git
+cd spinachlang
+
+# 2. Create and activate a virtual environment
 uv venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 
-# 2. Install the package
-uv pip install spinachlang
+# 3. Install the vendored Rust parser, then the package
+uv pip install ./spinach-parser
+uv pip install -e .
 
-# 3. Verify
+# 4. Verify
 spinachlang --help
 ```
 
-To also install optional quantum backend extensions (Cirq, Quil, Qiskit, etc.):
+The parser is Rust, vendored in this repo at [`spinach-parser/`](spinach-parser/) and built from source during installation — there is no external parser package. Cirq, Qiskit, Braket and QIR outputs are also included by default. The only optional extra is:
 
 ```bash
-uv pip install "spinachlang[backends]"
+uv pip install -e ".[pyquil]"   # Quil output (Python <=3.12 only)
 ```
 
 ### NixOS
@@ -131,6 +136,37 @@ nix-shell --run '.venv/bin/pytest tests/ -v'
 
 ---
 
+## Imports
+
+Spinach also has higher-level building blocks: **parameterized pipelines** and
+**symbolic angles** (`rot(t) : RZ(t)` then `q 0 -> rot(theta)`, bind with
+`--set theta=0.5`), **quantum control** (`q 2 -> X ~ q 1`), rich **classical
+conditions** (`q 2 -> X if bits == 3`, `and`/`or`/`not`), **basis measurement**
+(`MX` / `MY` / `MZ`), **state preparation** (`qs -> PREP([0.5, 0.5, 0.5, 0.5])`),
+and a bundled **stdlib** (`from bell import bell`, `from adder import adder2`,
+`from compare import lt2`, ...). CLI also supports
+`--max-qubits N` / `--max-depth N`.
+
+Files can import each other Python-style — see [the docs](https://spinachlang.github.io/spinachsite/docs/imports):
+
+```spinach
+# gates.sph (library)
+export : [pair, qa, qb]
+qa : q 0
+qb : q 1
+pair : H | FCX(qb)
+```
+
+```spinach
+# main.sph
+import gates
+from gates import qa
+qa -> gates.pair
+* -> M
+```
+
+---
+
 ## Gate Reference
 
 All angles are expressed in **half-turns** (multiples of π).  
@@ -150,7 +186,7 @@ All angles are expressed in **half-turns** (multiples of π).
 | `TT` | `Tdg` | — | T† |
 | `SX` | `SX` | — | √X |
 | `SXDG` | `SXdg` | — | √X† |
-| `V` | `V` | — | V gate (≡ √X in TKET) |
+| `V` | `V` | — | √X up to a global phase (`SX` is the exact √X) |
 | `VDG` | `Vdg` | — | V† |
 | `RX(a)` | `Rx` | 1 angle | Rotation around X |
 | `RY(a)` | `Ry` | 1 angle | Rotation around Y |

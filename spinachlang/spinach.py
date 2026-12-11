@@ -1,24 +1,26 @@
 """The spinach language"""
 
-from .parser import Parser
+from .parser import parse_statements
 from .backend import Backend
-from .ast_builder import AstBuilder
 
 
 class Spinach:
     """The spinach language"""
 
     @staticmethod
-    def create_circuit(code: str):
-        """generate a tket circuit from spinach code"""
-        built = AstBuilder().transform(Parser.get_tree(code))
-        return Backend.compile_to_circuit(built)
+    def create_circuit(code: str, base_dir: str = ".", params: dict | None = None):
+        """generate a tket circuit from spinach code; base_dir resolves imports.
+        params binds symbolic gate angles (e.g. RZ(theta)) to concrete values."""
+        circuit = Backend.compile_to_circuit(parse_statements(code), base_dir=base_dir)
+        if params:
+            Backend.bind_symbols(circuit, params)
+        return circuit
 
     # ── String output (CLI / file) ─────────────────────────────────────────
 
     @staticmethod
-    def compile(code: str, language: str) -> str:
-        """translate spinach code to other languages"""
+    def export(circuit, language: str) -> str:
+        """translate an already-built tket circuit to a target language"""
         dispatch = {
             "qasm":   Backend.compile_to_openqasm,
             "json":   Backend.compile_to_json,
@@ -33,7 +35,15 @@ class Spinach:
                 f"Unknown target language {language!r}. "
                 f"Valid options: {', '.join(sorted(dispatch))}"
             )
-        return dispatch[language](Spinach.create_circuit(code=code))
+        return dispatch[language](circuit)
+
+    @staticmethod
+    def compile(code: str, language: str, base_dir: str = ".", params: dict | None = None) -> str:
+        """translate spinach code to other languages; base_dir resolves imports;
+        params binds symbolic gate angles to concrete values before export"""
+        return Spinach.export(
+            Spinach.create_circuit(code=code, base_dir=base_dir, params=params), language
+        )
 
     # ── Native object output (library / simulation) ────────────────────────
 
@@ -65,7 +75,7 @@ class Spinach:
         The returned object is a native cirq.Circuit, ready for simulation
         with cirq.Simulator() or cirq.DensityMatrixSimulator().
 
-        Requires pytket-cirq: pip install spinachlang
+        Included by default with pip install spinachlang (pytket-cirq is a core dependency)
 
         Example::
 
@@ -92,7 +102,7 @@ class Spinach:
         The returned object is a native Amazon Braket Circuit, ready to
         submit to any AWS Braket device or LocalSimulator.
 
-        Requires pytket-braket: pip install spinachlang
+        Included by default with pip install spinachlang (pytket-braket is a core dependency)
 
         Example::
 
@@ -119,7 +129,7 @@ class Spinach:
         The returned object is a native PyQuil Program, ready to run on a
         Rigetti QVM or QPU via the PyQuil QC interface.
 
-        Requires pytket-pyquil: pip install spinachlang
+        Requires pytket-pyquil: pip install "spinachlang[pyquil]" (Python <=3.12 only)
 
         Example::
 
@@ -146,7 +156,7 @@ class Spinach:
         The returned object is a native Qiskit QuantumCircuit, ready for
         simulation with Qiskit Aer or execution on IBM Quantum hardware.
 
-        Requires pytket-qiskit: pip install spinachlang
+        Included by default with pip install spinachlang (pytket-qiskit is a core dependency)
 
         Example::
 

@@ -5,17 +5,16 @@
     3. Named qubit      alice -> H      FCX(alice)   (where alice : 1)
 
 All three must produce the exact same circuit.  Tests live at two levels:
-  - Parser level  : raw Lark tree structure (TestQubitRefParser)
+  - Frontend level: AST node shapes (TestQubitRefParser)
   - Compiler level: end-to-end gate equivalence (TestQubitRefCompiler)
 """
 
 import unittest
 
-from lark import Tree
 from pytket import Qubit, Bit
 from pytket.circuit import OpType
 
-from spinachlang.parser import Parser
+from spinachlang.parser import parse_statements
 from spinachlang.spinach import Spinach
 from spinachlang.backend import Backend
 from spinachlang.spinach_types import (
@@ -47,129 +46,52 @@ def _gate_types(code: str):
 
 
 # ---------------------------------------------------------------------------
-# Parser-level tests  (raw Lark tree)
+# Frontend-level tests (AST nodes)
 # ---------------------------------------------------------------------------
 
 class TestQubitRefParser(unittest.TestCase):
-    """Verify that the grammar produces the expected tree nodes for q N syntax."""
+    """Verify that q N syntax parses into the expected AST shapes."""
 
-    # ── action targets ────────────────────────────────────────────────────
+    def test_bare_number_action_target(self):
+        (action,) = parse_statements("0 -> H")
+        self.assertEqual(action.target, 0)
 
-    def test_bare_number_action_target_parses(self):
-        """0 -> H  — NUMBER is the action target."""
-        tree = Parser.get_tree("0 -> H")
-        action = tree.children[0].children[0]
-        self.assertEqual(action.data, "action")
-        target = action.children[0]
-        # bare NUMBER is processed into an int by the AstBuilder; at raw-tree
-        # level it arrives as a Token (string-like) equal to "0"
-        self.assertEqual(str(target), "0")
+    def test_qubit_ref_action_target(self):
+        (action,) = parse_statements("q 0 -> H")
+        self.assertEqual(action.target, 0)
 
-    def test_qubit_ref_action_target_parses(self):
-        """q 0 -> H  — qubit_ref tree node is the action target."""
-        tree = Parser.get_tree("q 0 -> H")
-        action = tree.children[0].children[0]
-        self.assertEqual(action.data, "action")
-        target = action.children[0]
-        self.assertIsInstance(target, Tree)
-        self.assertEqual(target.data, "qubit_ref")
-        self.assertEqual(str(target.children[0]), "0")
+    def test_named_qubit_action_target(self):
+        nodes = parse_statements("alice : 0\nalice -> H")
+        self.assertEqual(nodes[1].target, "alice")
 
-    def test_named_qubit_action_target_parses(self):
-        """alice -> H  — NAME token is the action target."""
-        tree = Parser.get_tree("alice : 0\nalice -> H")
-        action = tree.children[1].children[0]
-        self.assertEqual(action.data, "action")
-        target = action.children[0]
-        self.assertEqual(str(target), "alice")
+    def test_bare_number_arg(self):
+        (action,) = parse_statements("0 -> FCX(1)")
+        self.assertEqual(action.instruction.parts[0].args, [1])
 
-    # ── gate arguments ────────────────────────────────────────────────────
+    def test_qubit_ref_arg(self):
+        (action,) = parse_statements("0 -> FCX(q 1)")
+        self.assertEqual(action.instruction.parts[0].args, [1])
 
-    def test_bare_number_arg_parses(self):
-        """0 -> FCX(1)  — NUMBER in gate arg."""
-        tree = Parser.get_tree("0 -> FCX(1)")
-        action = tree.children[0].children[0]
-        gate = action.children[2].children[0]   # gate_pip → gate_call
-        self.assertEqual(gate.data, "gate_call")
-        args_node = gate.children[1]
-        self.assertIsInstance(args_node, Tree)
-        self.assertEqual(args_node.data, "args")
-        self.assertEqual(str(args_node.children[0]), "1")
+    def test_named_qubit_arg(self):
+        action = parse_statements("ctrl : 1\n0 -> FCX(ctrl)")[-1]
+        self.assertEqual(action.instruction.parts[0].args, ["ctrl"])
 
-    def test_qubit_ref_arg_parses(self):
-        """0 -> FCX(q 1)  — qubit_ref in gate arg."""
-        tree = Parser.get_tree("0 -> FCX(q 1)")
-        action = tree.children[0].children[0]
-        gate = action.children[2].children[0]
-        self.assertEqual(gate.data, "gate_call")
-        args_node = gate.children[1]
-        self.assertIsInstance(args_node, Tree)
-        qref = args_node.children[0]
-        self.assertIsInstance(qref, Tree)
-        self.assertEqual(qref.data, "qubit_ref")
-        self.assertEqual(str(qref.children[0]), "1")
+    def test_qubit_ref_in_list_target(self):
+        (action,) = parse_statements("[q 0, q 1] -> H")
+        self.assertEqual(action.target, [0, 1])
 
-    def test_named_qubit_arg_parses(self):
-        """0 -> FCX(ctrl)  — NAME in gate arg."""
-        tree = Parser.get_tree("ctrl : 1\n0 -> FCX(ctrl)")
-        action = tree.children[1].children[0]
-        gate = action.children[2].children[0]
-        args_node = gate.children[1]
-        self.assertEqual(str(args_node.children[0]), "ctrl")
+    def test_mixed_list(self):
+        action = parse_statements("alice : 2\n[0, q 1, alice] -> H")[-1]
+        self.assertEqual(action.target, [0, 1, "alice"])
 
-    # ── list targets ──────────────────────────────────────────────────────
+    def test_qubit_ref_conditional_target(self):
+        cond = parse_statements("flag : b 0\nq 0 -> X if flag")[-1]
+        self.assertEqual(cond.target, 0)
+        self.assertEqual(cond.condition.name, "flag")
 
-    def test_qubit_ref_in_list_target_parses(self):
-        """[q 0, q 1] -> H  — qubit_ref inside a list action target."""
-        tree = Parser.get_tree("[q 0, q 1] -> H")
-        action = tree.children[0].children[0]
-        self.assertEqual(action.data, "action")
-        lst = action.children[0]
-        self.assertIsInstance(lst, Tree)
-        self.assertEqual(lst.data, "list")
-        for child in lst.children:
-            self.assertIsInstance(child, Tree)
-            self.assertEqual(child.data, "qubit_ref")
-
-    def test_mixed_list_parses(self):
-        """[0, q 1, alice] -> H  — mixed NUMBER / qubit_ref / NAME in list."""
-        tree = Parser.get_tree("alice : 2\n[0, q 1, alice] -> H")
-        action = tree.children[1].children[0]
-        lst = action.children[0]
-        self.assertEqual(lst.data, "list")
-        # first child is raw NUMBER token "0"
-        self.assertEqual(str(lst.children[0]), "0")
-        # second child is qubit_ref
-        self.assertEqual(lst.children[1].data, "qubit_ref")
-        # third child is NAME token
-        self.assertEqual(str(lst.children[2]), "alice")
-
-    # ── conditional targets ───────────────────────────────────────────────
-
-    def test_qubit_ref_conditional_target_parses(self):
-        """q 0 -> X if flag  — qubit_ref as conditional action target."""
-        tree = Parser.get_tree("flag : b 0\nq 0 -> X if flag")
-        cond = tree.children[1].children[0]
-        self.assertEqual(cond.data, "conditional_action")
-        target = cond.children[0]
-        self.assertIsInstance(target, Tree)
-        self.assertEqual(target.data, "qubit_ref")
-
-    # ── multi-qubit gate args ─────────────────────────────────────────────
-
-    def test_qubit_ref_multiple_args_parses(self):
-        """0 -> CU1(0.5, q 1)  — qubit_ref as second arg alongside a float."""
-        tree = Parser.get_tree("0 -> CU1(0.5, q 1)")
-        action = tree.children[0].children[0]
-        gate = action.children[2].children[0]
-        args_node = gate.children[1]
-        # first arg is float "0.5"
-        self.assertEqual(str(args_node.children[0]), "0.5")
-        # second arg is qubit_ref
-        qref = args_node.children[1]
-        self.assertIsInstance(qref, Tree)
-        self.assertEqual(qref.data, "qubit_ref")
-        self.assertEqual(str(qref.children[0]), "1")
+    def test_qubit_ref_multiple_args(self):
+        (action,) = parse_statements("0 -> CU1(0.5, q 1)")
+        self.assertEqual(action.instruction.parts[0].args, [0.5, 1])
 
 
 # ---------------------------------------------------------------------------
